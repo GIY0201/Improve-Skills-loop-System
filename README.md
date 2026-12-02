@@ -94,7 +94,7 @@ downloads one if none is installed. Open a terminal in the project you want to
 connect.
 
 ```text
-uv tool install portable-skill-learning
+uv tool install improve-skills-loop-system
 skill-learning setup
 ```
 
@@ -104,13 +104,13 @@ open a new terminal. To install and connect the current project in one line:
 **PowerShell**
 
 ```powershell
-uv tool install portable-skill-learning; if ($LASTEXITCODE -eq 0) { & (Join-Path (uv tool dir --bin) "skill-learning.exe") setup }
+uv tool install improve-skills-loop-system; if ($LASTEXITCODE -eq 0) { & (Join-Path (uv tool dir --bin) "skill-learning.exe") setup }
 ```
 
 **Bash or Zsh**
 
 ```sh
-uv tool install portable-skill-learning && "$(uv tool dir --bin)/skill-learning" setup
+uv tool install improve-skills-loop-system && "$(uv tool dir --bin)/skill-learning" setup
 ```
 
 `setup` detects local clients and binds their transcript directories. It adds
@@ -212,12 +212,8 @@ skill-learning import-antigravity --project . --profile traycer-acp --transcript
 Run this from any folder.
 
 ```text
-uv tool upgrade portable-skill-learning
+uv tool upgrade improve-skills-loop-system
 ```
-
-After upgrading from 0.1.2, run `skill-learning setup --project . --target antigravity`
-in connected Antigravity App or CLI projects to add the `Stop` hook, then start a
-new conversation. The existing Codex and Claude Code hooks handle the new workflow.
 
 To use the latest commit on `main` before it is released, install from GitHub
 instead. This needs Git.
@@ -225,6 +221,20 @@ instead. This needs Git.
 ```text
 uv tool install "git+https://github.com/GIY0201/Improve-Skills-loop-System.git"
 ```
+
+### Move from the previous PyPI package
+
+If you installed `portable-skill-learning`, run `skill-learning teardown` in
+each connected project before changing the installation. Teardown keeps the
+project's saved skills and session evidence while removing its old hook entries.
+
+```text
+uv tool uninstall portable-skill-learning
+uv tool install improve-skills-loop-system
+```
+
+Run `skill-learning setup` again in each project with its previous target
+options, approve the new Codex hooks if applicable, and start a new session.
 
 ### Status and removal
 
@@ -235,7 +245,7 @@ Run these commands from a connected project when removing the engine:
 
 ```text
 skill-learning teardown
-uv tool uninstall portable-skill-learning
+uv tool uninstall improve-skills-loop-system
 ```
 
 `teardown` removes the hook entries installed by setup in that project. It
@@ -335,7 +345,7 @@ Codex나 Gemini도 다음 요청에서 그 스킬을 쓸 수 있습니다. 검�
 uv가 받아 씁니다. 연결하려는 프로젝트 폴더에서 터미널을 열고 다음 명령을 실행합니다.
 
 ```text
-uv tool install portable-skill-learning
+uv tool install improve-skills-loop-system
 skill-learning setup
 ```
 
@@ -345,13 +355,13 @@ skill-learning setup
 **PowerShell**
 
 ```powershell
-uv tool install portable-skill-learning; if ($LASTEXITCODE -eq 0) { & (Join-Path (uv tool dir --bin) "skill-learning.exe") setup }
+uv tool install improve-skills-loop-system; if ($LASTEXITCODE -eq 0) { & (Join-Path (uv tool dir --bin) "skill-learning.exe") setup }
 ```
 
 **Bash 또는 Zsh**
 
 ```sh
-uv tool install portable-skill-learning && "$(uv tool dir --bin)/skill-learning" setup
+uv tool install improve-skills-loop-system && "$(uv tool dir --bin)/skill-learning" setup
 ```
 
 `setup`은 설치된 도구를 감지하고 대화 기록 경로를 등록합니다. 아래 표에 나온 프로젝트
@@ -447,12 +457,8 @@ skill-learning import-antigravity --project . --profile traycer-acp --transcript
 아무 폴더에서 다음 명령을 실행합니다.
 
 ```text
-uv tool upgrade portable-skill-learning
+uv tool upgrade improve-skills-loop-system
 ```
-
-0.1.2에서 업데이트하는 경우, Antigravity App 또는 CLI를 연결한 프로젝트에서
-`skill-learning setup --project . --target antigravity`를 실행해 `Stop` 훅을 추가한 뒤
-새 채팅을 시작합니다. Codex와 Claude Code는 기존 훅으로 새 흐름을 실행합니다.
 
 릴리스 전의 `main` 최신 커밋을 쓰려면 GitHub에서 설치합니다. 이 방법에는 Git이
 필요합니다.
@@ -460,6 +466,20 @@ uv tool upgrade portable-skill-learning
 ```text
 uv tool install "git+https://github.com/GIY0201/Improve-Skills-loop-System.git"
 ```
+
+### 이전 PyPI 패키지에서 전환
+
+`portable-skill-learning`으로 설치했다면, 먼저 연결된 프로젝트마다
+`skill-learning teardown`을 실행합니다. 저장한 스킬과 작업 기록은 보존되고, 이전
+설치 경로를 가리키는 훅만 제거됩니다.
+
+```text
+uv tool uninstall portable-skill-learning
+uv tool install improve-skills-loop-system
+```
+
+각 프로젝트에서 기존에 사용한 `--target` 옵션으로 `skill-learning setup`을 다시
+실행합니다. Codex를 연결했다면 새 훅을 승인한 뒤 새 채팅을 시작합니다.
 
 ### 상태 확인과 제거
 
@@ -470,7 +490,7 @@ uv tool install "git+https://github.com/GIY0201/Improve-Skills-loop-System.git"
 
 ```text
 skill-learning teardown
-uv tool uninstall portable-skill-learning
+uv tool uninstall improve-skills-loop-system
 ```
 
 `teardown`은 해당 프로젝트에서 `setup`으로 추가한 훅을 제거합니다. 기존 설정과
