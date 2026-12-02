@@ -39,25 +39,47 @@ CREATE TABLE IF NOT EXISTS usage (
 );
 """
 
+SHARING_SCHEMA = """
+CREATE TABLE IF NOT EXISTS shared_skill (
+    project TEXT NOT NULL REFERENCES project(id), skill TEXT NOT NULL,
+    version TEXT NOT NULL REFERENCES skill_version(id), PRIMARY KEY (project, skill)
+);
+CREATE TABLE IF NOT EXISTS shared_delivery (
+    project TEXT NOT NULL REFERENCES project(id), tool TEXT NOT NULL, profile TEXT NOT NULL,
+    version TEXT NOT NULL REFERENCES skill_version(id), PRIMARY KEY (project, tool, profile, version)
+);
+CREATE TABLE IF NOT EXISTS sharing_migrated (
+    project TEXT PRIMARY KEY REFERENCES project(id)
+);
+"""
+
 RECEIPT = re.compile(r"(?m)^PORTABLE_SKILL_READ ([0-9a-f]{32}) ([0-9a-f]{64})\r?\n")
 RECEIPT_END = "\nEND_PORTABLE_SKILL_READ"
 ACTIVE_QUERY = "SELECT * FROM active_skill WHERE project=? AND tool=? AND profile=? AND skill=?"
 PIN_QUERY = "SELECT * FROM pin WHERE project=? AND tool=? AND session=? AND turn=? AND skill=?"
+IN_TRIAL = {"trial", "extended", "isolated"}
 
 
 def _skill_document(lesson):
+    description = lesson["trigger"].replace("\n", ", ")
     return (
         f"---\nname: {lesson['skill']}\n"
-        f"description: {json_text(lesson['trigger'])}\n---\n\n"
+        f"description: {json_text(description)}\n---\n\n"
         f"## Procedure\n\n{lesson['procedure']}\n\n"
         f"## Verification\n\n{lesson['verification']}\n"
     )
 
 
 def _matching(trigger, prompt):
-    if all(char.isascii() for char in trigger):
-        return re.search(r"\b" + re.escape(trigger) + r"\b", prompt, re.IGNORECASE) is not None
-    return trigger.casefold() in prompt.casefold()
+    for phrase in trigger.split("\n"):
+        if not phrase:
+            continue
+        if all(char.isascii() for char in phrase):
+            if re.search(r"\b" + re.escape(phrase) + r"\b", prompt, re.IGNORECASE):
+                return True
+        elif phrase.casefold() in prompt.casefold():
+            return True
+    return False
 
 
 def _native_commands(item, depth=0):
@@ -88,11 +110,63 @@ class TrialBook:
             SET current=excluded.current,previous=excluded.previous,state=excluded.state""",
             (*scope, version, previous, state))
 
+    @staticmethod
+    def _migrate_sharing(db, project):
+        if not db.execute("INSERT OR IGNORE INTO sharing_migrated VALUES (?)", (project,)).rowcount:
+            return
+        # Publish the newest still-active legacy lesson per skill. Preserve older rollbacks.
+        db.execute("""INSERT OR IGNORE INTO shared_skill
+            SELECT v.project,v.skill,v.id FROM lesson l
+            JOIN skill_version v ON v.id=l.version
+            JOIN active_skill a ON a.project=v.project AND a.skill=v.skill AND a.current=v.id
+            WHERE v.project=? AND a.state IN ('trial','extended','kept') ORDER BY l.rowid DESC""", (project,))
+        db.execute("""INSERT OR IGNORE INTO shared_delivery
+            SELECT a.project,a.tool,a.profile,s.version FROM active_skill a
+            JOIN shared_skill s USING(project,skill) WHERE a.project=? AND a.state='rolled_back'""", (project,))
+
+    @classmethod
+    def _deliver(cls, db, project, *, scope=None):
+        target_filter = (scope[0], *scope) if scope else (None, None, None)
+        rows = db.execute("""SELECT DISTINCT b.tool,b.profile,s.skill,s.version
+            FROM shared_skill s JOIN binding b USING(project)
+            WHERE s.project=? AND b.surface!='traycer-acp'
+            AND (? IS NULL OR (b.tool=? AND b.profile=?))
+            AND NOT EXISTS (SELECT 1 FROM shared_delivery d WHERE d.project=s.project
+                AND d.tool=b.tool AND d.profile=b.profile AND d.version=s.version)
+            ORDER BY b.tool,b.profile,s.skill""", (project, *target_filter))
+        pending = []
+        for tool, profile, skill, version in rows.fetchall():
+            target = (project, tool, profile, skill)
+            old = db.execute(ACTIVE_QUERY, target).fetchone()
+            if old is None or old["current"] != version:
+                if old and old["state"] in IN_TRIAL:
+                    pending.append({"tool": tool, "profile": profile, "skill": skill, "version": version})
+                    continue
+                cls._activate(db, target, version, old["current"] if old else None, "trial")
+            db.execute("INSERT OR IGNORE INTO shared_delivery VALUES (?,?,?,?)", (project, tool, profile, version))
+        return pending
+
+    def sync(self, project):
+        self.store.ensure_learning_schema()
+        with self.store.connection(write=True) as db:
+            self._migrate_sharing(db, project)
+            return self._deliver(db, project)
+
+    def catalogue(self, project, skill=None):
+        self.store.ensure_learning_schema()
+        with self.store.connection() as db:
+            return [dict(row) for row in db.execute("""SELECT v.id,v.skill,v.trigger_text,v.body
+                FROM shared_skill s JOIN skill_version v ON s.version=v.id
+                WHERE s.project=? AND (? IS NULL OR s.skill=?) ORDER BY s.skill LIMIT 15""",
+                (project, skill, skill))]
+
     def propose(self, work, lesson):
         if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", lesson["skill"]):
             raise ValueError("Invalid skill name")
+        self.store.ensure_learning_schema()
         key = self.store.work_key(work)
-        scope = (work["project"], work["tool"], work["profile"], lesson["skill"])
+        project, tool = key[:2]
+        skill = lesson["skill"]
         body = _skill_document(lesson)
         sha = digest(body.encode())
         with self.store.connection(write=True) as db:
@@ -104,16 +178,23 @@ class TrialBook:
                 WHERE project=? AND tool=? AND session=? AND turn=?""", key).fetchone()
             if old:
                 return old["version"]
-            active = db.execute(ACTIVE_QUERY, scope).fetchone()
-            in_trial = active is not None and active["state"] in ("trial", "extended", "isolated")
-            parent = active["current"] if active is not None else None
-            version = digest(json_text([*scope[:2], scope[3], parent, sha]).encode())
-            db.execute("INSERT OR IGNORE INTO skill_version VALUES (?,?,?,?,?,?,?,?,?)",
-                       (version, scope[0], scope[3], parent, body, sha, lesson["trigger"],
-                        scope[1], lesson["artifact_hash"]))
+            self._migrate_sharing(db, project)
+            shared = db.execute("""SELECT v.id,v.sha FROM shared_skill s JOIN skill_version v ON s.version=v.id
+                WHERE s.project=? AND s.skill=?""", (project, skill)).fetchone()
+            parent = shared["id"] if shared else None
+            if shared and shared["sha"] == sha:
+                version = parent
+            else:
+                if "base" in lesson and lesson["base"] != parent:
+                    raise ValueError("The shared skill changed after the reflection read it")
+                version = digest(json_text([project, skill, parent, sha]).encode())
+                db.execute("INSERT OR IGNORE INTO skill_version VALUES (?,?,?,?,?,?,?,?,?)",
+                           (version, project, skill, parent, body, sha, lesson["trigger"],
+                            tool, lesson["artifact_hash"]))
+                db.execute("""INSERT INTO shared_skill VALUES (?,?,?)
+                    ON CONFLICT(project,skill) DO UPDATE SET version=excluded.version""", (project, skill, version))
             db.execute("INSERT INTO lesson VALUES (?,?,?,?,?,?)", (*key, version, verified["input_id"]))
-            if not in_trial:
-                self._activate(db, scope, version, parent, "trial")
+            self._deliver(db, project)
         return version
 
     def version(self, project, version):
@@ -135,7 +216,7 @@ class TrialBook:
             old = db.execute(ACTIVE_QUERY, scope).fetchone()
             if old is not None and old["current"] == version:
                 return
-            if old is not None and old["state"] in ("trial", "extended", "isolated"):
+            if old is not None and old["state"] in IN_TRIAL:
                 raise ValueError("Finish or roll back the current trial first")
             self._activate(db, scope, version, old["current"] if old else None, "trial")
 
@@ -148,6 +229,7 @@ class TrialBook:
             self._activate(db, scope, version, row["previous"], "kept")
 
     def rollback(self, project, tool, profile, skill):
+        self.store.ensure_learning_schema()
         scope = (project, tool, profile, skill)
         with self.store.connection(write=True) as db:
             row = db.execute(ACTIVE_QUERY, scope).fetchone()
@@ -155,6 +237,9 @@ class TrialBook:
                 raise ValueError("There is no active version to roll back")
             if row["state"] == "rolled_back":
                 return row["current"]
+            if row["current"]:
+                db.execute("INSERT OR IGNORE INTO shared_delivery VALUES (?,?,?,?)",
+                           (project, tool, profile, row["current"]))
             previous = row["previous"]
             self._activate(db, scope, previous, None, "rolled_back")
             return previous
@@ -174,12 +259,15 @@ class TrialBook:
             return []
         key = self.store.work_key(work)
         scope = (work["project"], work["tool"], work["profile"])
+        self.store.ensure_learning_schema()
         selected = []
         with self.store.connection(write=True) as db:
             current = db.execute("""SELECT state FROM work
                 WHERE project=? AND tool=? AND session=? AND turn=?""", key).fetchone()
             if current is None or current["state"] != "observed":
                 return []
+            self._migrate_sharing(db, scope[0])
+            self._deliver(db, scope[0], scope=scope[1:])
             rows = db.execute("""SELECT skill,
                 CASE WHEN state='isolated' THEN previous ELSE current END AS version
                 FROM active_skill WHERE project=? AND tool=? AND profile=? ORDER BY skill""", scope)

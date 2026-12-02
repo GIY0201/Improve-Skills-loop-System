@@ -5,18 +5,29 @@ import json
 import os
 import sqlite3
 import sys
+import time
 from pathlib import Path
 
 from . import guidance, install
 from .adapters import antigravity, claude, codex
+from .reflection import TICKET, ReflectionBook, annotate, launch_settlement
 from .replay import ReplayBook
 from .schedule import schedule_review
 from .store import Store
 from .trials import TrialBook
-from .worker import process
+from .worker import process, settle_reflections
 
 ADAPTERS = {"codex": codex, "claude": claude}
 INTAKE = {**ADAPTERS, "antigravity": antigravity}
+
+
+def _advance(store, project):
+    try:
+        store.drain(limit=12)
+        settle_reflections(store, project, limit=4, inline=True)
+    except (OSError, ValueError, sqlite3.Error):
+        # A delayed review should never prevent a prompt from using an existing version.
+        pass
 
 
 def _prompt_hint(book, event, project, prompt):
@@ -67,20 +78,54 @@ def _hook(store, adapter):
         if not isinstance(payload, dict):
             return {}
         if adapter is antigravity:
-            return antigravity.capture(store, payload) or {}
+            return antigravity.capture(store, payload, before_pin=lambda project: _advance(store, project)) or {}
         binding = adapter.locate_binding(store, payload)
         if binding is None:
             return {}
         event = adapter.from_hook(payload, binding["surface"], binding["profile"], os.environ)
         if event is None:
             return {}
+        event = annotate(event, payload.get("prompt" if event.kind == "input" else "tool_use_id"))
         project = binding["project"]
         result = store.ingest(event, same_project=project)
         if result == "stored" and event.kind == "input":
+            _advance(store, project)
             return _prompt_hint(TrialBook(store), event, project, payload.get("prompt"))
+        if result == "stored" and event.kind == "stop" and (adapter is codex or event.detail_hash):
+            reason = ReflectionBook(store).request(project, event)
+            if reason:
+                return {"decision": "block", "reason": reason}
     except (OSError, ValueError, TypeError, sqlite3.Error):
         pass
     return {}
+
+
+def _learn(args, store):
+    if os.environ.get(codex.EVALUATION) or not TICKET.fullmatch(args.ticket):
+        raise ValueError("A live project reflection ticket is required")
+    book = ReflectionBook(store)
+    if args.read:
+        return book.read(args.ticket, Path.cwd(), args.read)
+    if args.settle:
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            try:
+                if not book.pending(ticket=args.ticket, limit=1):
+                    break
+                saved = settle_reflections(store, ticket=args.ticket, limit=1)
+                if saved:
+                    return {"version": saved[0]}
+            except sqlite3.OperationalError:
+                pass
+            time.sleep(0.5)
+        return {}
+    skill, base, basis, procedure, verification, evidence = args.proposal
+    draft = {"skill": skill, "base": None if base == "new" else base, "basis": basis,
+             "procedure": procedure, "verification": verification, "evidence": evidence,
+             "triggers": args.trigger}
+    book.stage(args.ticket, Path.cwd(), draft)
+    launch_settlement(store, args.ticket)
+    return {"state": "staged"}
 
 
 def _parser():
@@ -129,6 +174,13 @@ def _parser():
         read.add_argument("--"+field, required=True)
     hook = commands.add_parser("hook")
     hook.add_argument("--tool", choices=tuple(INTAKE), default="codex")
+    learn = commands.add_parser("learn", help="Read or stage a lesson in an issued reflection")
+    learn.add_argument("ticket")
+    mode = learn.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--read", metavar="SKILL")
+    mode.add_argument("--proposal", nargs=6, metavar=("SKILL", "BASE", "BASIS", "PROCEDURE", "CHECK", "EXCERPT"))
+    mode.add_argument("--settle", action="store_true", help=argparse.SUPPRESS)
+    learn.add_argument("--trigger", action="append", default=[])
     trace = commands.add_parser("import-antigravity", help="Observe input steps from a selected App, CLI, or ACP transcript")
     trace.add_argument("--project", type=Path, required=True)
     trace.add_argument("--profile", required=True)
@@ -156,6 +208,8 @@ def _parser():
 def _dispatch(args, store):
     if args.command == "hook":
         return _hook(store, INTAKE[args.tool])
+    if args.command == "learn":
+        return _learn(args, store)
     if args.command == "setup":
         result = install.setup(store, args.project, args.target, dry_run=args.dry_run)
         return result | guidance.after_setup(store, result)
@@ -190,6 +244,8 @@ def _dispatch(args, store):
     if args.command == "status":
         return {"project":project, "work":store.work(project), "active":book.active(project),
                 "usage":book.usages(project), "connections":store.capabilities(project),
+                "reflections":ReflectionBook(store).status(project),
+                "shared":[{key: row[key] for key in ("skill", "id")} for row in book.catalogue(project)],
                 "reviews":ReplayBook(store).reports(project)}
     if args.command == "work":
         return process(store, project)

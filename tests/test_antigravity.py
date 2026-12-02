@@ -1,9 +1,11 @@
 import json
+import re
 
 import pytest
 
 from portable_skill_learning.adapters import antigravity
 from portable_skill_learning.cli import _dispatch, _parser
+from portable_skill_learning.reflection import DRAFT_PREFIX, ReflectionBook
 from portable_skill_learning.store import Event, Store, digest
 from portable_skill_learning.trials import TrialBook
 from portable_skill_learning.worker import process
@@ -194,3 +196,44 @@ def test_antigravity_trial_notice_and_native_read_are_attributed(scoped, tmp_pat
     assert book.rollback("p", "antigravity", "ambient", "example") == version
     _write(path, first, plan, result, _input(3), _input(4), _input(5))
     assert "injectSteps" in antigravity.capture(store, dict(payload, initialNumSteps=6))
+
+
+def test_antigravity_can_author_with_the_current_model_and_share_after_stop(scoped, tmp_path, monkeypatch):
+    store, root, path, payload = scoped
+    text = "From now on, add one source line below the title when writing a summary."
+    source = _input(0, text)
+    response = {"step_index": 1, "type": "PLANNER_RESPONSE", "source": "MODEL", "status": "DONE",
+                "content": "Understood."}
+    _write(path, source, response)
+    hook = dict(payload, initialNumSteps=1, lastUserInput=text)
+    assert antigravity.capture(store, hook) is None
+    stop = dict(hook, hookEventName="Stop", executionNum=0, continuationActive=False,
+                terminationReason="NO_TOOL_CALL", fullyIdle=True)
+    assert antigravity.capture(store, dict(stop, lastUserInput="another turn")) is None
+    assert antigravity.capture(store, dict(stop, fullyIdle=False)) is None
+    assert antigravity.capture(store, dict(stop, terminationReason="USER_CANCELED")) is None
+    continuation = antigravity.capture(store, stop)
+    assert continuation["decision"] == "continue"
+    token = re.search(rf"\b{DRAFT_PREFIX} ([a-f0-9]{{32}})\b", continuation["reason"])[1]
+    draft = {"skill": "summary", "base": None, "triggers": ["summary"],
+             "procedure": "Add the source below the title.", "verification": "Check the line below the title.",
+             "basis": "user-correction", "evidence": text}
+    assert antigravity.capture(store, stop) is None
+    assert process(store, "p")["proposals"] == []
+    _write(path, source, response, dict(response, step_index=2, content="", tool_calls=[
+        {"name": "run_command", "args": {"CommandLine": f"echo {DRAFT_PREFIX}"}}]),
+        {"step_index": 3, "type": "GENERIC", "source": "MODEL", "status": "DONE", "content":
+         f"Created At: 2026-12-02T15:00:00+09:00\nCommand exited with code 0.\n\nCommand output:\n"
+         f"{DRAFT_PREFIX} {token} {json.dumps(draft)}\n"},
+        dict(response, step_index=4, content="I will add the source."))
+    launched = []
+    monkeypatch.setattr(antigravity, "launch_settlement", lambda _, value: launched.append(value))
+    assert antigravity.capture(store, dict(stop, executionNum=1, continuationActive=True)) is None
+    assert launched == [token]
+    assert ReflectionBook(store).pending("p")[0]["turn"] == "step-0"
+    store.bind("p", "codex", "standalone", "receiver", tmp_path / "codex")
+    result = process(store, "p")
+    version, = result["proposals"]
+    assert result["confirmed"] == 1
+    assert {item["current"] for item in TrialBook(store).active("p")} == {version}
+    assert TrialBook(store).version("p", version)["tool"] == "antigravity"

@@ -173,7 +173,8 @@ def _receipt(path, root):
 def _remove(document, tool, entry):
     if tool == "antigravity":
         group = antigravity.HOOK_GROUP
-        if group in document and document[group] != entry["entries"]:
+        if (group in document and document[group] != entry["entries"]
+                and not antigravity.is_input_only_upgrade(document[group], entry["entries"])):
             raise ValueError("The recorded Antigravity hook group was edited")
         document.pop(group, None)
         return
@@ -222,7 +223,8 @@ def _prepare(path, tool, store, prior):
     if prior:
         # Persist the original ownership boundary through reinstalls.
         entry.update({key: value for key, value in prior.items() if key != "entries"})
-        if entry["entries"] != prior["entries"]:
+        if (entry["entries"] != prior["entries"] and not (tool == "antigravity"
+                and antigravity.is_input_only_upgrade(prior["entries"], entry["entries"]))):
             raise ValueError(f"The hook executable changed. Run teardown before reinstalling: {path}")
     return entry, raw, _serialize(document)
 

@@ -138,13 +138,22 @@ class Store:
         self.timeout = timeout
 
     def initialize(self):
+        from .reflection import SCHEMA as REFLECTION_SCHEMA
         from .replay import SCHEMA as REPLAY_SCHEMA
-        from .trials import SCHEMA as TRIAL_SCHEMA
+        from .trials import SCHEMA as TRIAL_SCHEMA, SHARING_SCHEMA
 
         self.directory.mkdir(parents=True, exist_ok=True)
         with self.connection(create=True) as db:
             db.execute("PRAGMA journal_mode = WAL")
-            db.executescript(SCHEMA + TRIAL_SCHEMA + REPLAY_SCHEMA)
+            db.executescript(SCHEMA + TRIAL_SCHEMA + REPLAY_SCHEMA + SHARING_SCHEMA + REFLECTION_SCHEMA)
+
+    def ensure_learning_schema(self):
+        from .reflection import SCHEMA as REFLECTION_SCHEMA
+        from .trials import SHARING_SCHEMA
+
+        with self.connection() as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reflection'").fetchone():
+                db.executescript("BEGIN IMMEDIATE;" + SHARING_SCHEMA + REFLECTION_SCHEMA + "COMMIT;")
 
     @contextmanager
     def connection(self, *, write=False, create=False):
@@ -291,9 +300,9 @@ class Store:
             return "spooled"
         return "stored"
 
-    def drain(self):
+    def drain(self, *, limit=None):
         count = 0
-        for path in sorted(self.inbox.glob("*.json")):
+        for path in sorted(self.inbox.glob("*.json"))[:limit]:
             try:
                 project, body = json.loads(path.read_text(encoding="utf-8"))
                 self.ingest(Event(**body), spool=False, same_project=project)

@@ -131,3 +131,34 @@ def test_acp_only_does_not_install_a_hook(sandbox):
     status = store.capabilities(result["project"], "traycer-acp")[0]["states"]
     assert status["apply"]["state"] == status["compare"]["state"] == "unsupported"
     assert not list(root.iterdir())
+
+
+def test_input_only_antigravity_hook_upgrades_and_recovers_after_interruption(sandbox, monkeypatch):
+    home, root, store = sandbox
+    (home / ".gemini/antigravity-cli").mkdir(parents=True)
+    path = root / ".agents/hooks.json"
+    write(path, {"unrelated": {"enabled": False}})
+    generated = antigravity.generated_hooks
+
+    def input_only(store):
+        settings = generated(store)
+        del settings[antigravity.HOOK_GROUP]["Stop"]
+        return settings
+
+    monkeypatch.setattr(antigravity, "generated_hooks", input_only)
+    install.setup(store, root, ["antigravity"])
+    assert set(read(path)[antigravity.HOOK_GROUP]) == {"PreInvocation"}
+    monkeypatch.setattr(antigravity, "generated_hooks", generated)
+
+    def stopped(_):
+        raise OSError("Interrupted")
+
+    write_changes = install._write_changes
+    monkeypatch.setattr(install, "_write_changes", stopped)
+    with pytest.raises(OSError, match="Interrupted"):
+        install.setup(store, root, ["antigravity"])
+    monkeypatch.setattr(install, "_write_changes", write_changes)
+    install.setup(store, root, ["antigravity"])
+    assert read(path)[antigravity.HOOK_GROUP] == generated(store)[antigravity.HOOK_GROUP]
+    install.teardown(store, root)
+    assert read(path) == {"unrelated": {"enabled": False}}

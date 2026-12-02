@@ -95,3 +95,56 @@ def test_only_explicit_verified_correction_and_no_privacy_leak(context):
     assert parse_correction("[traycer:agent-message] test\n\n"+text, project) is None
     assert parse_correction(text.replace("SOURCE FIRST", "secret: mock-secret"), project) is None
     assert parse_correction(text.replace("verified.txt", "../verified.txt"), project) is None
+
+
+def test_shared_versions_respect_active_trials_rollbacks_and_new_profiles(context, tmp_path):
+    book, project, work = context
+    store = book.store
+    store.bind("p", "claude", "traycer-managed", "account", tmp_path / "managed")
+    store.bind("p", "claude", "standalone", "account", tmp_path / "claude")
+    other = tmp_path / "other"
+    other.mkdir()
+    store.register("q", other)
+    store.bind("q", "claude", "standalone", "account", tmp_path / "claude")
+
+    first, next_change = work("a"), work("b")
+    for source in (first, next_change):
+        store.finish(source, "confirmed", "fixture", source["turn"])
+    baseline = book.propose(first, lesson())
+    candidate = book.propose(next_change, lesson(procedure="Include the dated source line"))
+    assert {row["current"] for row in book.active("p")} == {baseline}
+    assert len(book.active("p")) == 2
+    assert not book.active("q")
+    assert {row["tool"] for row in book.sync("p")} == {"claude", "codex"}
+
+    book.keep("p", "claude", "account", "brief", baseline)
+    store.bind("p", "antigravity", "standalone", "gemini", tmp_path / "brain")
+    store.bind("p", "antigravity", "traycer-acp", "import-only", tmp_path / "acp")
+    store.ingest(Event(str(project), "antigravity", "standalone", "gemini", "gemini", "next", "input"))
+    gemini = next(row for row in store.work("p") if row["tool"] == "antigravity")
+    assert book.pin(gemini, "Write a brief")[0]["version"] == candidate
+    book.sync("p")
+    assert {row["profile"]: row["current"] for row in book.active("p")} == {
+        "account": candidate, "ambient": baseline, "gemini": candidate,
+    }
+    assert book.rollback("p", "claude", "account", "brief") == baseline
+    assert book.sync("p") == [{"tool": "codex", "profile": "ambient", "skill": "brief", "version": candidate}]
+    assert next(row for row in book.active("p") if row["tool"] == "claude")["current"] == baseline
+
+
+def test_legacy_trial_migrates_without_reapplying_declined_trial(context, tmp_path):
+    book, _, work = context
+    store = book.store
+    store.bind("p", "claude", "standalone", "declined", tmp_path / "declined")
+    store.bind("p", "claude", "traycer-managed", "new", tmp_path / "new")
+    source = work("source")
+    store.finish(source, "confirmed", "fixture", "user")
+    version = book.propose(source, lesson())
+    book.rollback("p", "claude", "declined", "brief")
+    with store.connection(write=True) as db:
+        db.execute("DELETE FROM active_skill WHERE profile='new'")
+        for name in ("reflection", "shared_delivery", "shared_skill", "sharing_migrated"):
+            db.execute(f"DROP TABLE {name}")
+    assert book.sync("p") == []
+    active = {row["profile"]: row["current"] for row in book.active("p")}
+    assert active == {"declined": None, "new": version, "ambient": version}

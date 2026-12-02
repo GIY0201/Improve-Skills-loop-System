@@ -8,9 +8,10 @@ from pathlib import Path
 from shlex import join
 from subprocess import list2cmdline
 
-from ..store import Event, atomic_write, digest
+from ..reflection import DRAFT_PREFIX, ReflectionBook, annotate, launch_settlement
+from ..store import Event, atomic_write, digest, json_text
 from ..trials import TrialBook
-from .codex import A2A, MAX_LINE, MAX_PROMPT
+from .codex import A2A, MAX_LINE, MAX_PROMPT, NativeTurn
 
 HOOK_GROUP = "portable-skill-learning-probe"
 SURFACES = ("standalone", "standalone-app")
@@ -20,6 +21,11 @@ TRANSCRIPT = (".system_generated", "logs", "transcript_full.jsonl")
 CONVERSATION = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 REQUEST = re.compile(r"\A<USER_REQUEST>\n(.*?)\n</USER_REQUEST>(?:\n|\Z)", re.DOTALL)
 FILE_HEADER = re.compile(r"Showing lines 1-([1-9][0-9]{0,3}) of \1")
+SUCCESSFUL_STOP = {"NO_TOOL_CALL", "model_stop"}
+COMMAND_RESULT = re.compile(
+    r"\A(?:(?:Created At: |Completed At: )[^\r\n]+\r?\n)*Command exited with code (\d+)\.\r?\n"
+    r"\r?\nCommand output:\r?\n(.*)\Z", re.DOTALL,
+)
 
 
 def _scope(store, project, profile, transcript, *, surfaces=SURFACES):
@@ -71,16 +77,70 @@ def _event(cwd, binding, conversation, path, row, text):
                  prompt_hash=digest(text.encode()))
 
 
-def capture(store, payload):
-    """Observe a validated input and offer an explicitly activated trial."""
+def _turn_rows(path, turn=None):
+    rows = []
+    for row in _steps(path):
+        if turn is not None and row["step_index"] < turn:
+            continue
+        if row.get("type") == "USER_INPUT":
+            if rows and turn is not None:
+                break
+            rows = []
+        rows.append(row)
+    return rows
+
+
+def _stop_hash(rows):
+    if len(rows) < 2:
+        return None
+    final = rows[-1]
+    if ((final.get("type"), final.get("source"), final.get("status")) != ("PLANNER_RESPONSE", "MODEL", "DONE")
+            or final.get("tool_calls") or not isinstance(final.get("content"), str) or not final["content"].strip()):
+        return None
+    return digest(json_text([rows[0]["step_index"], final["step_index"], final["content"]]).encode())
+
+
+def _capture_stop(store, project, binding, cwd, conversation, path, payload):
+    if (payload.get("fullyIdle") is not True or payload.get("terminationReason") not in SUCCESSFUL_STOP
+            or payload.get("error") or type(payload.get("executionNum")) is not int):
+        return
+    rows = _turn_rows(path)
+    text = _input(rows[0]) if rows else None
+    proof = _stop_hash(rows)
+    if not text or text != payload.get("lastUserInput") or proof is None:
+        return
+    event = Event(cwd, "antigravity", binding["surface"], binding["profile"], conversation,
+                  f"step-{rows[0]['step_index']}", "stop", transcript=str(path), prompt_hash=digest(text.encode()),
+                  detail_hash=proof, active=payload.get("continuationActive") is True or payload["executionNum"] > 0)
+    reflection = ReflectionBook(store)
+    tool_count = sum(len(row["tool_calls"]) for row in rows if isinstance(row.get("tool_calls"), list))
+    reason = reflection.request(project, event, native_tool_count=tool_count, current_prompt=text)
+    if reason:
+        return {"decision": "continue", "reason": reason}
+    ticket = reflection.ticket_for(project, event)
+    if ticket and not event.active:
+        return
+    if store.ingest(event, same_project=project) == "stored" and ticket:
+        prefix = f"{DRAFT_PREFIX} {ticket} "
+        proposals = [command["aggregated_output"].strip().removeprefix(prefix) for command in _native_commands(rows)
+                     if command["aggregated_output"].strip().startswith(prefix)]
+        if len(proposals) == 1 and len(proposals[0]) <= 8192 and "\n" not in proposals[0]:
+            try:
+                reflection.stage(ticket, cwd, json.loads(proposals[0]))
+            except ValueError:
+                return
+            launch_settlement(store, ticket)
+
+
+def capture(store, payload, *, before_pin=None):
+    """Observe a validated input or parent Stop, and offer shared trials."""
     event_name = payload.get("hookEventName")
-    if event_name != "PreInvocation":
+    if event_name not in ("PreInvocation", "Stop"):
         return
     cwd = payload.get("cwd")
     paths = payload.get("workspacePaths")
-    initial = payload.get("initialNumSteps")
     if (not isinstance(cwd, str) or not Path(cwd).is_absolute()
-            or not isinstance(paths, list) or not paths or type(initial) is not int or initial < 1):
+            or not isinstance(paths, list) or not paths):
         return
     project = store.route(cwd)
     root = store.root_for(project, cwd)
@@ -88,6 +148,11 @@ def capture(store, payload):
         return
     path, conversation, binding = _scope(store, project, None, payload.get("transcriptPath"))
     if conversation != payload.get("conversationId"):
+        return
+    if event_name == "Stop":
+        return _capture_stop(store, project, binding, cwd, conversation, path, payload)
+    initial = payload.get("initialNumSteps")
+    if type(initial) is not int or initial < 1:
         return
     row = None
     for step in _steps(path):
@@ -99,13 +164,15 @@ def capture(store, payload):
     text = _input(row) if row else None
     if not text or text != payload.get("lastUserInput"):
         return
-    event = _event(cwd, binding, conversation, path, row, text)
+    event = annotate(_event(cwd, binding, conversation, path, row, text), text)
     if store.ingest(event, same_project=project) == "stored":
         store.set_capability(project, "antigravity", event.surface, event.profile, "collect", "insufficient",
                              f"{event.turn}: input verified; completion correlation unavailable",
                              preserve_passed=True)
         if text.startswith("SKILL CORRECTION "):
             return
+        if before_pin is not None:
+            before_pin(project)
         work = {"project": project, "tool": event.tool, "profile": event.profile,
                 "session": event.session, "turn": event.turn}
         pins = TrialBook(store).pin(work, text, once_per_session=True)
@@ -115,6 +182,48 @@ def capture(store, payload):
                        "with the native file-reading tool before applying them. The current user request takes "
                        "precedence. Do not reuse this notice to select versions for a later request.\n" + paths)
             return {"injectSteps": [{"systemMessage": {"systemMessage": message}}]}
+
+
+def _native_commands(rows):
+    for plan, result in zip(rows, rows[1:]):
+        calls = plan.get("tool_calls")
+        if ((plan.get("type"), plan.get("source"), plan.get("status")) != ("PLANNER_RESPONSE", "MODEL", "DONE")
+                or not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict)
+                or calls[0].get("name") != "run_command" or not isinstance(calls[0].get("args"), dict)
+                or (result.get("type"), result.get("source"), result.get("status")) != ("GENERIC", "MODEL", "DONE")
+                or result["step_index"] != plan["step_index"] + 1):
+            continue
+        content = result.get("content")
+        match = COMMAND_RESULT.fullmatch(content) if isinstance(content, str) else None
+        if not match or match[1] != "0":
+            continue
+        yield {"type": "CommandExecution", "status": "completed", "exit_code": 0,
+               "command": calls[0]["args"].get("CommandLine"), "aggregated_output": match[2]}
+
+
+def read_turn(path, sessions_root, session, turn, surface, prompt_hash, stop_hashes, events):
+    if surface not in SURFACES or not stop_hashes:
+        return NativeTurn("observed", "Antigravity input has no correlated parent Stop")
+    try:
+        actual = Path(path).resolve(strict=True)
+        expected = Path(sessions_root).resolve().joinpath(session, *TRANSCRIPT)
+        if actual != expected or not CONVERSATION.fullmatch(session) or not re.fullmatch(r"step-[0-9]+", turn):
+            return NativeTurn("observed", "Antigravity transcript is outside the bound conversation")
+        index = int(turn.removeprefix("step-"))
+        rows = _turn_rows(actual, index)
+        if not rows or rows[0]["step_index"] != index:
+            return NativeTurn("observed", "Antigravity input is absent from the native transcript")
+        text = _input(rows[0])
+        proof = _stop_hash(rows)
+        stops = [event for event in events if event.kind == "stop" and event.detail_hash == proof
+                 and event.prompt_hash == prompt_hash]
+        if not text or digest(text.encode()) != prompt_hash or not stops:
+            return NativeTurn("observed", "Antigravity native input and final response do not match the hooks")
+        cwd = stops[0].cwd
+        return NativeTurn("confirmed", "Antigravity native user step and successful parent Stop", cwd,
+                          turn, text, tuple(_native_commands(rows)), (cwd,))
+    except (OSError, TypeError, ValueError):
+        return NativeTurn("observed", "Antigravity transcript is missing or incomplete")
 
 
 def _file_lines(content):
@@ -210,7 +319,13 @@ def generated_hooks(store):
     args = [sys.executable, "-m", "portable_skill_learning.cli", "--state", str(store.directory),
             "hook", "--tool", "antigravity"]
     command = list2cmdline(args) if os.name == "nt" else join(args)
-    return {HOOK_GROUP: {"PreInvocation": [{"type": "command", "command": command, "timeout": 5}]}}
+    return {HOOK_GROUP: {event: [{"type": "command", "command": command, "timeout": 5}]
+                         for event in ("PreInvocation", "Stop")}}
+
+
+def is_input_only_upgrade(previous, current):
+    return (isinstance(previous, dict) and set(previous) == {"PreInvocation"}
+            and previous["PreInvocation"] == current["PreInvocation"])
 
 
 def _settings(root, store):
@@ -226,10 +341,13 @@ def install_hooks(store, root):
         raise ValueError("Traycer ACP supports selected transcript import only")
     path, settings = _settings(root, store)
     if path.exists():
-        if json.loads(path.read_bytes()) != settings:
+        previous = json.loads(path.read_bytes())
+        if previous == settings:
+            return path
+        if (not isinstance(previous, dict) or set(previous) != {HOOK_GROUP}
+                or not is_input_only_upgrade(previous[HOOK_GROUP], settings[HOOK_GROUP])):
             raise ValueError("Review existing Antigravity hook settings before installation")
-    else:
-        atomic_write(path, json.dumps(settings, indent=2).encode() + b"\n")
+    atomic_write(path, json.dumps(settings, indent=2).encode() + b"\n")
     return path
 
 

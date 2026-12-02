@@ -4,10 +4,10 @@
 
 ## English
 
-Improve-Skills-loop-System turns the corrections you give a coding agent into
-skill updates and tests each update before you keep it. It runs locally with
-Codex, Claude Code, Antigravity and Traycer, and stores skill versions and test
-results in a local SQLite database.
+Improve-Skills-loop-System lets a coding agent learn a reusable procedure from
+ordinary work and share the resulting skill with other connected agents in the
+same project. It runs with Codex, Claude Code, Antigravity and Traycer. Skill
+versions and test results live in a local SQLite database.
 
 ### Where the design comes from
 
@@ -27,20 +27,40 @@ if it raises the score on tasks that were held out. SkillOpt-Sleep runs this
 process overnight on past sessions of local coding agents. The method needs tasks
 that can be scored, and each candidate edit costs extra model calls.
 
-From Hermes Agent, this engine takes learning during work. A correction becomes a
-trial version of the skill the same day, and the agent uses it on the next
-matching task. From SkillOpt, it takes the acceptance test. In the evening the
-previous version and the trial run on the same input, and the engine recommends
-keeping the trial only when its scores improve by more than the spread between
-repeated scorings.
+From Hermes Agent, this engine takes automatic learning during work. From
+SkillOpt, it takes a separate acceptance test. The previous version and the
+trial run on the same input, and the engine recommends keeping the trial when
+its scores improve by more than the spread between repeated scorings.
 
 ### How it works
 
-During the day:
+1. Work normally. A lasting correction, three conversation turns, or six tool
+   calls can trigger a short end-of-turn review. The model already in the chat
+   decides whether a reusable correction or a verified fix is worth saving.
+2. The engine confirms the finished turn and checks the cited evidence against
+   the client's own record. It saves the procedure and how to check it. Other
+   clients receive the skill, while the source conversation stays in its client.
+3. The same version becomes a trial for the connected profiles in that project.
+   A profile already trying another version of that skill gets the shared trial
+   after its current trial is kept or rolled back. Rollback restores that
+   profile's previous selection. New connected profiles get the shared trial
+   automatically.
+4. When a later request matches a task phrase, the hook asks the agent to read
+   that exact version. `skill-learning status --project .` shows reflections,
+   active versions and verified reads. `skill-learning work --project .` retries
+   pending lessons and lists profiles still working through another trial.
 
-1. Send a correction as a message of its own in the format below. The agent
-   follows it in that turn. `verification` is a project file the task writes,
-   and `expected` is a line that file must contain.
+For example, tell Claude, “From now on, put a source line right under the title of
+each document summary.” If Claude saves that procedure, Codex or Gemini can use
+it on the next matching summary request in the same project. The review step
+uses the current session's model and tool permissions.
+
+<details>
+<summary>File-verified correction format</summary>
+
+You can submit a correction in this format and run `skill-learning work
+--project .` after the turn. The engine checks that the project file changed
+during the completed turn and contains the expected line.
 
    ```text
    SKILL CORRECTION <skill-name>
@@ -50,32 +70,21 @@ During the day:
    expected: <line the file must contain>
    ```
 
-2. After the turn, run `skill-learning work --project .`. The engine reads the
-   client's own transcript and creates a new skill version only if the turn
-   completed, the file changed during the turn and the file contains the
-   expected line. The new version starts as a trial, and the previous version
-   stays available.
-3. When a later request to the same tool contains the trigger, the hook asks the
-   agent to read the trial version. The engine records the read and the SHA-256
-   of the file that was read.
+</details>
 
-In the evening:
+### Compare a trial before keeping it
 
-4. `skill-learning review` takes a fixed input from a manifest file and runs it
+1. `skill-learning review` takes a fixed input from a manifest file and runs it
    in isolated Codex or Claude Code sessions, once with the previous version and
    once with the trial. If some runs fail, the finished results are kept and a
    resumed review runs only the missing ones.
-5. `skill-learning assess` records scores from readers who do not know which
+2. `skill-learning assess` records scores from readers who do not know which
    version produced each output. From these scores the engine recommends keeping
    the trial, extending it or rolling it back. Apply the result with `keep` or
    `rollback`.
-6. On Windows, `skill-learning schedule` registers the review in Task Scheduler.
+3. On Windows, `skill-learning schedule` registers the review in Task Scheduler.
    If the computer is asleep at the scheduled time, the review runs after it
    wakes.
-
-A skill version learned in one tool can be tried in another tool of the same
-project with `skill-learning activate --confirm-compatible`. In testing, Codex
-read a trial version created from a Claude Code correction.
 
 ### Install and connect a project
 
@@ -183,10 +192,10 @@ there with `path must be shorter than SUN_LEN`. The printed command adds
 
 | Client | Project settings | Available workflow |
 | --- | --- | --- |
-| Codex CLI and Traycer Codex | `.codex/hooks.json` | Automatic event intake and trial notices, local verification and replay |
-| Claude Code and Traycer Claude Code | `.claude/settings.json` | Automatic event intake and trial notices, local verification and replay |
-| Antigravity App and CLI | `.agents/hooks.json` | Input observation and opt-in trial notices with native file-read evidence |
-| Traycer Antigravity ACP | Transcript binding | Import a selected transcript. Automatic trial application and replay are unsupported. |
+| Codex CLI and Traycer Codex | `.codex/hooks.json` | End-of-turn learning, shared trials, native verification and replay |
+| Claude Code and Traycer Claude Code | `.claude/settings.json` | End-of-turn learning, shared trials, native verification and replay |
+| Antigravity App and CLI | `.agents/hooks.json` | End-of-turn learning with a correlated parent `Stop`, shared trials and native file-read evidence |
+| Traycer Antigravity ACP | Transcript binding | Selected transcript import only |
 
 Traycer's ambient connections use the default Codex and Claude homes. Managed
 connections are detected from local Traycer account profiles with an existing
@@ -200,12 +209,15 @@ skill-learning import-antigravity --project . --profile traycer-acp --transcript
 
 ### Update
 
-Run this from any folder. Connected projects keep their hooks, so you do not
-need to run `setup` again.
+Run this from any folder.
 
 ```text
 uv tool upgrade portable-skill-learning
 ```
+
+After upgrading from 0.1.2, run `skill-learning setup --project . --target antigravity`
+in connected Antigravity App or CLI projects to add the `Stop` hook, then start a
+new conversation. The existing Codex and Claude Code hooks handle the new workflow.
 
 To use the latest commit on `main` before it is released, install from GitHub
 instead. This needs Git.
@@ -242,10 +254,10 @@ MIT. See [LICENSE](https://github.com/GIY0201/Improve-Skills-loop-System/blob/ma
 
 ## 한국어
 
-Improve-Skills-loop-System은 코딩 에이전트에게 준 교정을 스킬 수정으로 바꾸고,
-수정한 스킬을 시험한 뒤 유지할지 제안합니다. Codex, Claude Code, Antigravity,
-Traycer와 함께 로컬에서 동작하며, 스킬 버전과 시험 결과는 로컬 SQLite 저장소에
-보관합니다.
+Improve-Skills-loop-System은 코딩 에이전트가 평소 작업에서 재사용할 절차를 찾아
+스킬로 만들고, 같은 프로젝트에 연결된 다른 에이전트와 공유하게 합니다. Codex,
+Claude Code, Antigravity, Traycer를 지원합니다. 스킬 버전과 시험 결과는 로컬
+SQLite에 보관합니다.
 
 ### 만든 배경
 
@@ -263,18 +275,37 @@ Microsoft의 [SkillOpt](https://github.com/microsoft/SkillOpt)는 점수를 매�
 받아들입니다. SkillOpt-Sleep은 이 과정을 로컬 코딩 에이전트의 지난 세션에 밤마다
 적용합니다. 채점할 수 있는 과제가 필요하고, 수정안마다 모델 호출이 더 듭니다.
 
-이 엔진은 Hermes Agent에서 작업 중 학습을 가져왔습니다. 교정은 그날 스킬
-시험판이 되고, 에이전트는 조건이 맞는 다음 작업에서 시험판을 씁니다. SkillOpt에서는
-채택 시험을 가져왔습니다. 저녁에 직전판과 시험판을 같은 입력으로 실행하고, 반복
-채점 사이의 차이보다 점수가 더 오른 경우에만 시험판 유지를 제안합니다.
+이 엔진은 Hermes Agent의 작업 중 자동 학습과 SkillOpt의 채택 시험을 결합합니다.
+직전판과 시험판을 같은 입력으로 실행하고, 반복 채점 사이의 차이보다 점수가 더
+오르면 시험판 유지를 제안합니다.
 
 ### 동작 방식
 
-낮에는 다음 순서로 학습합니다.
+1. 평소처럼 작업합니다. 지속적으로 적용할 교정이 들어오거나 대화가 세 턴 또는
+   도구 호출이 여섯 번 쌓이면, 지금 대화 중인 모델이 턴 끝에 짧게 검토합니다.
+   다시 쓸 만한 교정이나 확인된 해결 절차를 발견하면 스킬 초안을 만듭니다.
+2. 엔진은 턴이 끝났는지, 초안의 근거가 도구 자체 기록에 있는지 확인합니다.
+   절차와 확인 방법을 저장하고, 다른 도구에는 그 스킬을 전달합니다.
+3. 같은 프로젝트에 연결된 다른 프로필도 같은 버전을 시험판으로 받습니다. 같은
+   스킬의 다른 버전을 시험 중인 프로필은 유지 또는 롤백 뒤 새 시험판을 받습니다.
+   롤백은 해당 프로필의 직전 선택을 복원합니다. 새로 연결한 프로필도 공유 스킬을
+   자동으로 받습니다.
+4. 다음 요청이 스킬의 작업 문구와 맞으면 훅이 해당 버전을 읽도록 안내합니다.
+   `skill-learning status --project .`에서 검토, 활성 버전, 읽기 기록을 볼 수
+   있습니다. `skill-learning work --project .`는 대기 중인 초안을 다시 확인하고,
+   다른 시험판을 진행 중인 프로필을 보여 줍니다.
 
-1. 아래 형식의 교정을 다른 내용 없이 한 메시지로 보냅니다. 에이전트는 그 턴에서
-   교정을 따릅니다. `verification`에는 작업이 쓰는 프로젝트 파일을, `expected`에는
-   그 파일에 들어 있어야 할 줄을 적습니다.
+예를 들어 Claude에게 “앞으로 자료 요약은 제목 바로 아래 출처 한 줄을 넣어 줘”라고
+말합니다. Claude가 이 절차를 스킬로 저장하면, 같은 프로젝트에서 자료 요약을 맡은
+Codex나 Gemini도 다음 요청에서 그 스킬을 쓸 수 있습니다. 검토는 현재 채팅의 모델과
+도구 권한으로 진행합니다.
+
+<details>
+<summary>파일로 확인하는 교정 형식</summary>
+
+다음 형식으로 교정을 보낸 뒤 턴이 끝나면 `skill-learning work --project .`를
+실행합니다. 엔진은 완료된 턴이 프로젝트 파일을 바꿨는지, 파일에 지정한 줄이
+들어 있는지 확인합니다.
 
    ```text
    SKILL CORRECTION <skill-name>
@@ -284,27 +315,18 @@ Microsoft의 [SkillOpt](https://github.com/microsoft/SkillOpt)는 점수를 매�
    expected: <파일에 있어야 할 줄>
    ```
 
-2. 턴이 끝나면 `skill-learning work --project .`를 실행합니다. 엔진은 도구의 원래
-   대화 기록을 읽고, 턴이 완료됐고 그 턴 동안 파일이 바뀌었으며 파일에 `expected`
-   줄이 있을 때만 새 스킬 버전을 만듭니다. 새 버전은 시험판으로 시작하고 직전판은
-   그대로 남습니다.
-3. 같은 도구에 보낸 다음 요청에 `trigger` 문구가 있으면 훅이 에이전트에게 시험판을
-   읽으라고 안내합니다. 엔진은 읽은 기록과 읽은 파일의 SHA-256을 남깁니다.
+</details>
 
-저녁에는 다음 순서로 비교합니다.
+### 시험판 유지 여부 비교
 
-4. `skill-learning review`는 매니페스트 파일에 정한 고정 입력을 Codex나 Claude Code의
+1. `skill-learning review`는 매니페스트 파일에 정한 고정 입력을 Codex나 Claude Code의
    격리된 세션에서 직전판과 시험판으로 한 번씩 실행합니다. 일부 실행이 실패하면 끝난
    결과는 보존하고, 다시 실행할 때 빠진 것만 돌립니다.
-5. 어느 버전의 결과인지 모르는 독자의 점수를 `skill-learning assess`로 기록합니다.
+2. 어느 버전의 결과인지 모르는 독자의 점수를 `skill-learning assess`로 기록합니다.
    엔진은 이 점수로 시험판 유지, 시험 연장, 직전판 복구 중 하나를 제안합니다.
    결과는 `keep`이나 `rollback`으로 반영합니다.
-6. Windows에서는 `skill-learning schedule`이 검토를 작업 스케줄러에 등록합니다.
+3. Windows에서는 `skill-learning schedule`이 검토를 작업 스케줄러에 등록합니다.
    예약 시각에 컴퓨터가 절전 중이었다면 깨어난 뒤 실행합니다.
-
-한 도구에서 배운 스킬 버전은 `skill-learning activate --confirm-compatible`로 같은
-프로젝트의 다른 도구에서도 시험할 수 있습니다. 검증 때 Claude Code 교정으로 만든
-시험판을 Codex가 읽는 것을 확인했습니다.
 
 ### 설치와 프로젝트 연결
 
@@ -406,10 +428,10 @@ Traycer 관리 프로필은 경로가 길어서 Codex CLI가 `path must be short
 
 | 실행 환경 | 프로젝트 설정 | 지원 기능 |
 | --- | --- | --- |
-| Codex CLI와 Traycer Codex | `.codex/hooks.json` | 이벤트 자동 수집, 시험판 안내, 로컬 검증과 재실행 |
-| Claude Code와 Traycer Claude Code | `.claude/settings.json` | 이벤트 자동 수집, 시험판 안내, 로컬 검증과 재실행 |
-| Antigravity App과 CLI | `.agents/hooks.json` | 입력 관찰, 사용자가 활성화한 시험판 안내, 도구 자체의 파일 읽기 확인 |
-| Traycer Antigravity ACP | 대화 기록 경로 등록 | 지정한 기록 가져오기. 자동 시험판 적용과 재실행은 미지원입니다. |
+| Codex CLI와 Traycer Codex | `.codex/hooks.json` | 턴 종료 시 학습, 시험판 공유, 로컬 검증과 재실행 |
+| Claude Code와 Traycer Claude Code | `.claude/settings.json` | 턴 종료 시 학습, 시험판 공유, 로컬 검증과 재실행 |
+| Antigravity App과 CLI | `.agents/hooks.json` | 입력과 `Stop`을 대조한 턴의 학습, 시험판 공유, 파일 읽기 확인 |
+| Traycer Antigravity ACP | 대화 기록 경로 등록 | 선택한 기록 가져오기 |
 
 Traycer 공용 연결은 Codex와 Claude의 기본 사용자 설정 폴더를 사용합니다.
 관리 프로필은 Traycer의 로컬 계정에서 `sessions` 또는 `projects` 폴더를 찾아 감지합니다.
@@ -422,12 +444,15 @@ skill-learning import-antigravity --project . --profile traycer-acp --transcript
 
 ### 업데이트
 
-아무 폴더에서 다음 명령을 실행합니다. 연결된 프로젝트의 훅은 그대로 유지되므로
-`setup`을 다시 실행할 필요가 없습니다.
+아무 폴더에서 다음 명령을 실행합니다.
 
 ```text
 uv tool upgrade portable-skill-learning
 ```
+
+0.1.2에서 업데이트하는 경우, Antigravity App 또는 CLI를 연결한 프로젝트에서
+`skill-learning setup --project . --target antigravity`를 실행해 `Stop` 훅을 추가한 뒤
+새 채팅을 시작합니다. Codex와 Claude Code는 기존 훅으로 새 흐름을 실행합니다.
 
 릴리스 전의 `main` 최신 커밋을 쓰려면 GitHub에서 설치합니다. 이 방법에는 Git이
 필요합니다.
