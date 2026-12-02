@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+*.egg-info/
+build/
+dist/
+
+# Setup writes host-specific hook commands with absolute interpreter paths.
+/.codex/hooks.json
+/.claude/settings.json
+/.agents/hooks.json

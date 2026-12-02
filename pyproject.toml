@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "portable-skill-learning"
+version = "0.1.0"
+requires-python = ">=3.11"
+description = "Locally scoped skill trials and replay evidence"
+readme = "README.md"
+
+[project.urls]
+Repository = "https://github.com/GIY0201/Improve-Skills-loop-System"
+
+[project.scripts]
+skill-learning = "portable_skill_learning.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
