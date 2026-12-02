@@ -4,9 +4,78 @@
 
 ## English
 
-A local skill-learning engine for Codex, Claude Code, Antigravity and Traycer.
-It registers the project you choose, connects supported clients through project
-hooks, and keeps trial versions and verification evidence in a local SQLite store.
+Improve-Skills-loop-System turns the corrections you give a coding agent into
+skill updates and tests each update before you keep it. It runs locally with
+Codex, Claude Code, Antigravity and Traycer, and stores skill versions and test
+results in a local SQLite database.
+
+### Where the design comes from
+
+The engine combines ideas from two projects.
+
+[Hermes Agent](https://github.com/NousResearch/hermes-agent) by Nous Research
+writes its own skills while it works. When it finds a working path after errors,
+or when the user corrects its approach, it saves the procedure as a skill and
+loads that skill on later tasks of the same kind. A background review after each
+turn can also propose skill changes. Hermes does not rerun tasks to check whether
+a change helped.
+
+[SkillOpt](https://github.com/microsoft/SkillOpt) from Microsoft trains a skill
+document with scored runs. The agent runs tasks with the current skill, a
+separate model turns the results into small edits, and an edit is accepted only
+if it raises the score on tasks that were held out. SkillOpt-Sleep runs this
+process overnight on past sessions of local coding agents. The method needs tasks
+that can be scored, and each candidate edit costs extra model calls.
+
+From Hermes Agent, this engine takes learning during work. A correction becomes a
+trial version of the skill the same day, and the agent uses it on the next
+matching task. From SkillOpt, it takes the acceptance test. In the evening the
+previous version and the trial run on the same input, and the engine recommends
+keeping the trial only when its scores improve by more than the spread between
+repeated scorings.
+
+### How it works
+
+During the day:
+
+1. Send a correction as a message of its own in the format below. The agent
+   follows it in that turn. `verification` is a project file the task writes,
+   and `expected` is a line that file must contain.
+
+   ```text
+   SKILL CORRECTION <skill-name>
+   trigger: <words that identify the task>
+   procedure: <steps to follow>
+   verification: <file path relative to the project>
+   expected: <line the file must contain>
+   ```
+
+2. After the turn, run `skill-learning work --project .`. The engine reads the
+   client's own transcript and creates a new skill version only if the turn
+   completed, the file changed during the turn and the file contains the
+   expected line. The new version starts as a trial, and the previous version
+   stays available.
+3. When a later request to the same tool contains the trigger, the hook asks the
+   agent to read the trial version. The engine records the read and the SHA-256
+   of the file that was read.
+
+In the evening:
+
+4. `skill-learning review` takes a fixed input from a manifest file and runs it
+   in isolated Codex or Claude Code sessions, once with the previous version and
+   once with the trial. If some runs fail, the finished results are kept and a
+   resumed review runs only the missing ones.
+5. `skill-learning assess` records scores from readers who do not know which
+   version produced each output. From these scores the engine recommends keeping
+   the trial, extending it or rolling it back. Apply the result with `keep` or
+   `rollback`.
+6. On Windows, `skill-learning schedule` registers the review in Task Scheduler.
+   If the computer is asleep at the scheduled time, the review runs after it
+   wakes.
+
+A skill version learned in one tool can be tried in another tool of the same
+project with `skill-learning activate --confirm-compatible`. In testing, Codex
+read a trial version created from a Claude Code correction.
 
 ### Install and connect a project
 
@@ -117,13 +186,10 @@ uv tool install "git+https://github.com/GIY0201/Improve-Skills-loop-System.git"
 `uv tool upgrade portable-skill-learning` does the same. Connected projects keep
 their hooks, so you do not need to run `setup` again.
 
-### Use and remove
+### Status and removal
 
-After a supported turn completes, run `skill-learning work --project .` to
-reconcile its native record. Corrections with verified output can produce a trial
-version. Use `skill-learning status --project .` to see the versions and
-`skill-learning activate --help` to choose one explicitly. Use `review --help`
-for Codex and Claude replay and `rollback --help` to restore a prior version.
+`skill-learning status --project .` lists the skill versions and the state of
+each connection. Every command lists its options with `--help`.
 
 Run these commands from a connected project when removing the engine:
 
@@ -144,9 +210,69 @@ uv run --no-project --with pytest python -m pytest
 
 ## 한국어
 
-Codex, Claude Code, Antigravity, Traycer에서 사용할 수 있는 로컬 스킬 학습 엔진입니다.
-선택한 프로젝트를 등록하고 프로젝트 훅으로 지원 도구를 연결합니다. 스킬 시험판과
-검증 근거는 로컬 SQLite 저장소에 보관합니다.
+Improve-Skills-loop-System은 코딩 에이전트에게 준 교정을 스킬 수정으로 바꾸고,
+수정한 스킬을 시험한 뒤 유지할지 제안합니다. Codex, Claude Code, Antigravity,
+Traycer와 함께 로컬에서 동작하며, 스킬 버전과 시험 결과는 로컬 SQLite 저장소에
+보관합니다.
+
+### 만든 배경
+
+이 엔진은 두 프로젝트의 방식을 합쳐 만들었습니다.
+
+Nous Research의 [Hermes Agent](https://github.com/NousResearch/hermes-agent)는
+작업하면서 스킬을 직접 씁니다. 오류를 겪은 뒤 통하는 방법을 찾거나 사용자가
+방식을 바로잡으면, 그 절차를 스킬로 저장하고 같은 종류의 다음 작업에서 불러옵니다.
+턴이 끝난 뒤 백그라운드 검토가 스킬 변경을 제안하기도 합니다. 변경이 도움이
+됐는지 작업을 다시 실행해 확인하지는 않습니다.
+
+Microsoft의 [SkillOpt](https://github.com/microsoft/SkillOpt)는 점수를 매긴 실행으로
+스킬 문서를 학습시킵니다. 현재 스킬로 과제를 실행하면 별도 모델이 결과를 보고 작은
+수정안을 만들고, 수정안 작성에 쓰지 않은 과제에서 점수가 오를 때만 그 수정을
+받아들입니다. SkillOpt-Sleep은 이 과정을 로컬 코딩 에이전트의 지난 세션에 밤마다
+적용합니다. 채점할 수 있는 과제가 필요하고, 수정안마다 모델 호출이 더 듭니다.
+
+이 엔진은 Hermes Agent에서 작업 중 학습을 가져왔습니다. 교정은 그날 스킬
+시험판이 되고, 에이전트는 조건이 맞는 다음 작업에서 시험판을 씁니다. SkillOpt에서는
+채택 시험을 가져왔습니다. 저녁에 직전판과 시험판을 같은 입력으로 실행하고, 반복
+채점 사이의 차이보다 점수가 더 오른 경우에만 시험판 유지를 제안합니다.
+
+### 동작 방식
+
+낮에는 다음 순서로 학습합니다.
+
+1. 아래 형식의 교정을 다른 내용 없이 한 메시지로 보냅니다. 에이전트는 그 턴에서
+   교정을 따릅니다. `verification`에는 작업이 쓰는 프로젝트 파일을, `expected`에는
+   그 파일에 들어 있어야 할 줄을 적습니다.
+
+   ```text
+   SKILL CORRECTION <skill-name>
+   trigger: <작업을 알아볼 문구>
+   procedure: <따를 절차>
+   verification: <프로젝트 기준 파일 경로>
+   expected: <파일에 있어야 할 줄>
+   ```
+
+2. 턴이 끝나면 `skill-learning work --project .`를 실행합니다. 엔진은 도구의 원래
+   대화 기록을 읽고, 턴이 완료됐고 그 턴 동안 파일이 바뀌었으며 파일에 `expected`
+   줄이 있을 때만 새 스킬 버전을 만듭니다. 새 버전은 시험판으로 시작하고 직전판은
+   그대로 남습니다.
+3. 같은 도구에 보낸 다음 요청에 `trigger` 문구가 있으면 훅이 에이전트에게 시험판을
+   읽으라고 안내합니다. 엔진은 읽은 기록과 읽은 파일의 SHA-256을 남깁니다.
+
+저녁에는 다음 순서로 비교합니다.
+
+4. `skill-learning review`는 매니페스트 파일에 정한 고정 입력을 Codex나 Claude Code의
+   격리된 세션에서 직전판과 시험판으로 한 번씩 실행합니다. 일부 실행이 실패하면 끝난
+   결과는 보존하고, 다시 실행할 때 빠진 것만 돌립니다.
+5. 어느 버전의 결과인지 모르는 독자의 점수를 `skill-learning assess`로 기록합니다.
+   엔진은 이 점수로 시험판 유지, 시험 연장, 직전판 복구 중 하나를 제안합니다.
+   결과는 `keep`이나 `rollback`으로 반영합니다.
+6. Windows에서는 `skill-learning schedule`이 검토를 작업 스케줄러에 등록합니다.
+   예약 시각에 컴퓨터가 절전 중이었다면 깨어난 뒤 실행합니다.
+
+한 도구에서 배운 스킬 버전은 `skill-learning activate --confirm-compatible`로 같은
+프로젝트의 다른 도구에서도 시험할 수 있습니다. 검증 때 Claude Code 교정으로 만든
+시험판을 Codex가 읽는 것을 확인했습니다.
 
 ### 설치와 프로젝트 연결
 
@@ -252,14 +378,10 @@ uv tool install "git+https://github.com/GIY0201/Improve-Skills-loop-System.git"
 `uv tool upgrade portable-skill-learning`으로도 같은 결과를 얻습니다. 연결된 프로젝트의
 훅은 그대로 유지되므로 `setup`을 다시 실행할 필요가 없습니다.
 
-### 사용과 제거
+### 상태 확인과 제거
 
-지원 도구에서 한 턴이 끝나면 `skill-learning work --project .`로 원래 대화 기록을
-대조합니다. 결과가 검증된 교정을 바탕으로 스킬 시험판을 만들 수 있습니다.
-`skill-learning status --project .`로 버전을 확인하고
-`skill-learning activate --help`를 참고해 사용할 시험판을 고릅니다.
-Codex와 Claude의 비교 재실행은 `skill-learning review --help`, 직전판 복구는
-`skill-learning rollback --help`에서 확인합니다.
+`skill-learning status --project .`는 스킬 버전과 연결별 상태를 보여 줍니다.
+각 명령의 옵션은 `--help`로 확인합니다.
 
 엔진을 제거하려면 연결된 프로젝트 폴더에서 다음 명령을 실행합니다.
 
