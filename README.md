@@ -213,6 +213,10 @@ in every connected project before uninstalling the CLI.
 uv run --no-project --with pytest python -m pytest
 ```
 
+### License
+
+MIT. See [LICENSE](https://github.com/GIY0201/Improve-Skills-loop-System/blob/main/LICENSE).
+
 ## 한국어
 
 Improve-Skills-loop-System은 코딩 에이전트에게 준 교정을 스킬 수정으로 바꾸고,
@@ -408,3 +412,7 @@ CLI를 제거하기 전에 각 프로젝트에서 `teardown`을 실행합니다.
 ```text
 uv run --no-project --with pytest python -m pytest
 ```
+
+### 라이선스
+
+MIT 라이선스입니다. 전문은 [LICENSE](https://github.com/GIY0201/Improve-Skills-loop-System/blob/main/LICENSE)에 있습니다.
