@@ -79,12 +79,13 @@ read a trial version created from a Claude Code correction.
 
 ### Install and connect a project
 
-Install Git and [uv](https://docs.astral.sh/uv/getting-started/installation/), and
-set up the AI clients you want to use. The package requires Python 3.11 or newer.
-Open a terminal in the project you want to connect.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and set up
+the AI clients you want to use. The package requires Python 3.11 or newer, and uv
+downloads one if none is installed. Open a terminal in the project you want to
+connect.
 
 ```text
-uv tool install "git+https://github.com/GIY0201/Improve-Skills-loop-System.git"
+uv tool install portable-skill-learning
 skill-learning setup
 ```
 
@@ -94,13 +95,13 @@ open a new terminal. To install and connect the current project in one line:
 **PowerShell**
 
 ```powershell
-uv tool install "git+https://github.com/GIY0201/Improve-Skills-loop-System.git"; if ($LASTEXITCODE -eq 0) { & (Join-Path (uv tool dir --bin) "skill-learning.exe") setup }
+uv tool install portable-skill-learning; if ($LASTEXITCODE -eq 0) { & (Join-Path (uv tool dir --bin) "skill-learning.exe") setup }
 ```
 
 **Bash or Zsh**
 
 ```sh
-uv tool install 'git+https://github.com/GIY0201/Improve-Skills-loop-System.git' && "$(uv tool dir --bin)/skill-learning" setup
+uv tool install portable-skill-learning && "$(uv tool dir --bin)/skill-learning" setup
 ```
 
 `setup` detects local clients and binds their transcript directories. It adds
@@ -176,15 +177,19 @@ skill-learning import-antigravity --project . --profile traycer-acp --transcript
 
 ### Update
 
-Run the install command again from any folder. uv fetches the latest `main` and
-replaces the installed package.
+Run this from any folder. Connected projects keep their hooks, so you do not
+need to run `setup` again.
+
+```text
+uv tool upgrade portable-skill-learning
+```
+
+To use the latest commit on `main` before it is released, install from GitHub
+instead. This needs Git.
 
 ```text
 uv tool install "git+https://github.com/GIY0201/Improve-Skills-loop-System.git"
 ```
-
-`uv tool upgrade portable-skill-learning` does the same. Connected projects keep
-their hooks, so you do not need to run `setup` again.
 
 ### Status and removal
 
@@ -276,12 +281,12 @@ Microsoft의 [SkillOpt](https://github.com/microsoft/SkillOpt)는 점수를 매�
 
 ### 설치와 프로젝트 연결
 
-Git과 [uv](https://docs.astral.sh/uv/getting-started/installation/)를 설치하고
-사용할 AI 도구를 준비합니다. 이 패키지는 Python 3.11 이상이 필요합니다.
-연결하려는 프로젝트 폴더에서 터미널을 열고 다음 명령을 실행합니다.
+[uv](https://docs.astral.sh/uv/getting-started/installation/)를 설치하고 사용할 AI
+도구를 준비합니다. 이 패키지는 Python 3.11 이상이 필요하며, 설치된 Python이 없으면
+uv가 받아 씁니다. 연결하려는 프로젝트 폴더에서 터미널을 열고 다음 명령을 실행합니다.
 
 ```text
-uv tool install "git+https://github.com/GIY0201/Improve-Skills-loop-System.git"
+uv tool install portable-skill-learning
 skill-learning setup
 ```
 
@@ -291,13 +296,13 @@ skill-learning setup
 **PowerShell**
 
 ```powershell
-uv tool install "git+https://github.com/GIY0201/Improve-Skills-loop-System.git"; if ($LASTEXITCODE -eq 0) { & (Join-Path (uv tool dir --bin) "skill-learning.exe") setup }
+uv tool install portable-skill-learning; if ($LASTEXITCODE -eq 0) { & (Join-Path (uv tool dir --bin) "skill-learning.exe") setup }
 ```
 
 **Bash 또는 Zsh**
 
 ```sh
-uv tool install 'git+https://github.com/GIY0201/Improve-Skills-loop-System.git' && "$(uv tool dir --bin)/skill-learning" setup
+uv tool install portable-skill-learning && "$(uv tool dir --bin)/skill-learning" setup
 ```
 
 `setup`은 설치된 도구를 감지하고 대화 기록 경로를 등록합니다. 아래 표에 나온 프로젝트
@@ -368,15 +373,19 @@ skill-learning import-antigravity --project . --profile traycer-acp --transcript
 
 ### 업데이트
 
-설치 명령을 다시 실행합니다. 아무 폴더에서 실행해도 되며, `uv`가 `main`의 최신 버전을
-받아 기존 설치를 교체합니다.
+아무 폴더에서 다음 명령을 실행합니다. 연결된 프로젝트의 훅은 그대로 유지되므로
+`setup`을 다시 실행할 필요가 없습니다.
+
+```text
+uv tool upgrade portable-skill-learning
+```
+
+릴리스 전의 `main` 최신 커밋을 쓰려면 GitHub에서 설치합니다. 이 방법에는 Git이
+필요합니다.
 
 ```text
 uv tool install "git+https://github.com/GIY0201/Improve-Skills-loop-System.git"
 ```
-
-`uv tool upgrade portable-skill-learning`으로도 같은 결과를 얻습니다. 연결된 프로젝트의
-훅은 그대로 유지되므로 `setup`을 다시 실행할 필요가 없습니다.
 
 ### 상태 확인과 제거
 
