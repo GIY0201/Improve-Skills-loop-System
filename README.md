@@ -115,11 +115,11 @@ skill-learning setup --project <project-folder> --target codex --target traycer
 skill-learning doctor --project .
 ```
 
-Reopen the project or start a new session after setup. Follow the client's
-official trust prompts before running hooks. In Codex, review the definitions
-with `/hooks`. Setup does not approve hooks, sign in, or create a scheduled task.
-The generated project settings contain machine-specific paths. Keep these
-entries local when committing shared settings files.
+Run `setup` in each project folder. Clients read hooks only from the folder a
+session runs in, so a parent folder such as `D:\projects` does not cover the
+projects inside it. `setup` prints a warning when the folder holds several
+projects. The generated project settings contain machine-specific paths. Keep
+these entries local when committing shared settings files.
 
 #### Choose clients with `--target`
 
@@ -155,6 +155,29 @@ skill-learning setup --target claude
 `~/.codex/sessions` and `~/.claude/projects`, or the folders set by `CODEX_HOME`
 and `CLAUDE_CONFIG_DIR`. Antigravity has no such fallback, so start it once
 before running `setup`.
+
+### After setup
+
+`setup` prints the remaining steps in the terminal. Its JSON output lists the
+same steps under `next_steps`.
+
+1. Approve the Codex hooks. Codex runs a project hook only after you trust the
+   project folder and review the hook, and `setup` cannot do this for you. It
+   prints one command for each Codex profile it found, including Traycer's
+   managed profiles. Run each command, trust the folder if Codex asks, then open
+   `/hooks` and trust every hook from `.codex/hooks.json`. Codex asks again
+   whenever a hook definition changes.
+2. If Antigravity asks whether to trust the workspace hooks, allow it. Claude
+   Code needs no approval.
+3. Start a new chat or session. Clients read hook settings when a session
+   starts, so chats that were already open do not run the hooks.
+4. Run `skill-learning doctor --project .`. For each Codex profile it shows
+   whether the folder is trusted and how many hooks are approved, and it prints
+   the commands again for anything left.
+
+Traycer's managed Codex profiles live under a long path, and Codex CLI fails
+there with `path must be shorter than SUN_LEN`. The printed command adds
+`--no-daemon` for those profiles.
 
 ### Supported connections
 
@@ -319,10 +342,11 @@ skill-learning setup --project <project-folder> --target codex --target traycer
 skill-learning doctor --project .
 ```
 
-설정이 끝나면 프로젝트를 다시 열거나 새 세션을 시작합니다. 훅을 실행하기 전에
-각 도구의 공식 신뢰 절차를 따릅니다. Codex에서는 `/hooks`로 등록된 정의를 확인합니다.
-훅 승인, 로그인, 예약 작업 등록은 필요할 때 각각 진행합니다. 생성된 설정에는 컴퓨터별
-경로가 들어 있으므로, 저장소에 공유 설정을 커밋할 때 이 항목은 로컬에 남겨 둡니다.
+`setup`은 프로젝트 폴더마다 실행합니다. 도구는 세션이 실행되는 폴더의 훅만 읽기
+때문에, `D:\projects` 같은 상위 폴더에 설치하면 그 안의 프로젝트에는 적용되지 않습니다.
+하위에 프로젝트가 여러 개인 폴더에서 실행하면 `setup`이 경고를 출력합니다. 생성된
+설정에는 컴퓨터별 경로가 들어 있으므로, 저장소에 공유 설정을 커밋할 때 이 항목은
+로컬에 남겨 둡니다.
 
 #### `--target`으로 연결할 도구 고르기
 
@@ -356,6 +380,27 @@ skill-learning setup --target claude
 `codex`와 `claude`는 도구를 처음 실행하기 전에도 연결됩니다. 이때 `~/.codex/sessions`와
 `~/.claude/projects`를 쓰고, `CODEX_HOME`이나 `CLAUDE_CONFIG_DIR`을 설정했다면 그 폴더를
 씁니다. Antigravity에는 이런 대체 경로가 없으므로 먼저 한 번 실행한 뒤 `setup`을 실행합니다.
+
+### 설치 후 할 일
+
+`setup`은 남은 단계를 터미널에 출력하고, JSON 출력의 `next_steps`에도 같은 내용을
+담습니다.
+
+1. Codex 훅을 승인합니다. Codex는 사용자가 프로젝트 폴더를 신뢰하고 훅을 검토한
+   뒤에만 프로젝트 훅을 실행하며, 이 승인은 `setup`이 대신할 수 없습니다. `setup`은
+   찾은 Codex 프로필마다 명령을 하나씩 출력하고, Traycer의 관리 프로필도 포함합니다.
+   각 명령을 실행해 Codex가 폴더 신뢰를 물으면 신뢰를 고르고, `/hooks`에서
+   `.codex/hooks.json`의 훅을 모두 승인합니다. 훅 정의가 바뀌면 Codex가 다시 승인을
+   요청합니다.
+2. Antigravity가 작업 공간 훅을 신뢰할지 물으면 허용합니다. Claude Code는 승인이
+   필요 없습니다.
+3. 새 채팅이나 세션을 시작합니다. 도구는 세션을 시작할 때 훅 설정을 읽으므로, 이미
+   열려 있던 채팅에서는 훅이 실행되지 않습니다.
+4. `skill-learning doctor --project .`를 실행합니다. Codex 프로필마다 폴더 신뢰 여부와
+   승인된 훅 수를 보여 주고, 남은 단계가 있으면 명령을 다시 출력합니다.
+
+Traycer 관리 프로필은 경로가 길어서 Codex CLI가 `path must be shorter than SUN_LEN`
+오류를 냅니다. `setup`이 출력하는 명령은 이런 프로필에 `--no-daemon`을 붙입니다.
 
 ### 지원 범위
 

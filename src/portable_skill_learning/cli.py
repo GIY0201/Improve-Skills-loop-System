@@ -7,7 +7,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from . import install
+from . import guidance, install
 from .adapters import antigravity, claude, codex
 from .replay import ReplayBook
 from .schedule import schedule_review
@@ -157,7 +157,8 @@ def _dispatch(args, store):
     if args.command == "hook":
         return _hook(store, INTAKE[args.tool])
     if args.command == "setup":
-        return install.setup(store, args.project, args.target, dry_run=args.dry_run)
+        result = install.setup(store, args.project, args.target, dry_run=args.dry_run)
+        return result | guidance.after_setup(store, result)
     if args.command == "teardown":
         return install.teardown(store, args.project)
     if args.command == "register":
@@ -183,7 +184,9 @@ def _dispatch(args, store):
             raise ValueError("Antigravity import is unavailable during an evaluation")
         return antigravity.import_transcript(store, project, args.project, args.profile, args.transcript)
     if args.command == "doctor":
-        return {"project":project, "connections":store.capabilities(project, args.surface)}
+        result = {"project":project, "connections":store.capabilities(project, args.surface)}
+        root = store.root_for(project, Path(args.project).resolve())
+        return result | (guidance.for_doctor(store, project, root) if root else {})
     if args.command == "status":
         return {"project":project, "work":store.work(project), "active":book.active(project),
                 "usage":book.usages(project), "connections":store.capabilities(project),
@@ -244,6 +247,10 @@ def main():
     if sys.stdout is not None:
         sys.stdout.reconfigure(encoding="utf-8")
         print(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False))
+    text = guidance.render(result) if args.command in ("setup", "doctor") else ""
+    if text and sys.stderr is not None:
+        sys.stderr.reconfigure(errors="replace")
+        print(text, file=sys.stderr)
 
 
 if __name__ == "__main__":
