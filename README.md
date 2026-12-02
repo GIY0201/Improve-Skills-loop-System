@@ -51,6 +51,41 @@ with `/hooks`. Setup does not approve hooks, sign in, or create a scheduled task
 The generated project settings contain machine-specific paths. Keep these
 entries local when committing shared settings files.
 
+#### Choose clients with `--target`
+
+Without `--target`, `setup` connects every client it detects. Repeat
+`--target` to connect only the clients you name.
+
+| `--target` | Connects |
+| --- | --- |
+| `codex` | Codex CLI |
+| `claude` | Claude Code |
+| `antigravity` | Antigravity App and CLI, if their folders exist |
+| `traycer` | Traycer Codex and Claude Code, plus ACP import if found |
+| `traycer-acp` | Traycer Antigravity ACP import only, without hook files |
+
+`traycer` covers Traycer's default and managed profiles. It does not include the
+standalone Codex CLI or Claude Code, so add `--target codex` or `--target claude`
+for those. For example, `--target codex --target traycer` connects Codex CLI and
+Traycer's Codex and Claude Code. It also adds ACP import when Traycer Antigravity
+is installed.
+
+#### If no client is detected
+
+If `setup` prints `No supported client found`, it found neither a client folder
+in your home directory nor a client command on `PATH`. Start the client once and
+run `setup` again, or name the client with `--target`:
+
+```text
+skill-learning setup --target codex
+skill-learning setup --target claude
+```
+
+`codex` and `claude` connect even before the client's first run. They use
+`~/.codex/sessions` and `~/.claude/projects`, or the folders set by `CODEX_HOME`
+and `CLAUDE_CONFIG_DIR`. Antigravity has no such fallback, so start it once
+before running `setup`.
+
 ### Supported connections
 
 | Client | Project settings | Available workflow |
@@ -69,6 +104,18 @@ registered project and pass its full path to the importer:
 ```text
 skill-learning import-antigravity --project . --profile traycer-acp --transcript <transcript_full.jsonl>
 ```
+
+### Update
+
+Run the install command again from any folder. uv fetches the latest `main` and
+replaces the installed package.
+
+```text
+uv tool install "git+https://github.com/GIY0201/Improve-Skills-loop-System.git"
+```
+
+`uv tool upgrade portable-skill-learning` does the same. Connected projects keep
+their hooks, so you do not need to run `setup` again.
 
 ### Use and remove
 
@@ -142,6 +189,39 @@ skill-learning doctor --project .
 훅 승인, 로그인, 예약 작업 등록은 필요할 때 각각 진행합니다. 생성된 설정에는 컴퓨터별
 경로가 들어 있으므로, 저장소에 공유 설정을 커밋할 때 이 항목은 로컬에 남겨 둡니다.
 
+#### `--target`으로 연결할 도구 고르기
+
+`--target` 없이 실행하면 `setup`은 감지한 도구를 모두 연결합니다. `--target`을
+반복해 지정하면 지정한 도구만 연결합니다.
+
+| `--target` | 연결 대상 |
+| --- | --- |
+| `codex` | Codex CLI |
+| `claude` | Claude Code |
+| `antigravity` | Antigravity App과 CLI. 해당 폴더가 있을 때만 연결 |
+| `traycer` | Traycer의 Codex와 Claude Code. ACP는 감지되면 기록 가져오기 연결 |
+| `traycer-acp` | Traycer Antigravity ACP 기록 가져오기만 연결. 훅 파일 없음 |
+
+`traycer`는 Traycer의 공용 프로필과 관리 프로필을 모두 연결합니다. 단독 Codex CLI와
+Claude Code는 포함하지 않으므로 함께 쓰려면 `--target codex`나 `--target claude`를
+더합니다. 예를 들어 `--target codex --target traycer`는 Codex CLI와 Traycer의 Codex,
+Claude Code를 연결합니다. Traycer Antigravity가 설치돼 있으면 ACP 기록 가져오기도 연결합니다.
+
+#### 도구를 찾지 못할 때
+
+`setup`이 `No supported client found`를 출력하면 홈 폴더의 도구 폴더와 `PATH`의 도구
+명령을 모두 찾지 못한 것입니다. 도구를 한 번 실행한 뒤 `setup`을 다시 실행하거나,
+`--target`으로 도구를 지정합니다.
+
+```text
+skill-learning setup --target codex
+skill-learning setup --target claude
+```
+
+`codex`와 `claude`는 도구를 처음 실행하기 전에도 연결됩니다. 이때 `~/.codex/sessions`와
+`~/.claude/projects`를 쓰고, `CODEX_HOME`이나 `CLAUDE_CONFIG_DIR`을 설정했다면 그 폴더를
+씁니다. Antigravity에는 이런 대체 경로가 없으므로 먼저 한 번 실행한 뒤 `setup`을 실행합니다.
+
 ### 지원 범위
 
 | 실행 환경 | 프로젝트 설정 | 지원 기능 |
@@ -159,6 +239,18 @@ ACP 기록을 가져올 때는 등록한 프로젝트의 대화 기록을 골라
 ```text
 skill-learning import-antigravity --project . --profile traycer-acp --transcript <transcript_full.jsonl>
 ```
+
+### 업데이트
+
+설치 명령을 다시 실행합니다. 아무 폴더에서 실행해도 되며, `uv`가 `main`의 최신 버전을
+받아 기존 설치를 교체합니다.
+
+```text
+uv tool install "git+https://github.com/GIY0201/Improve-Skills-loop-System.git"
+```
+
+`uv tool upgrade portable-skill-learning`으로도 같은 결과를 얻습니다. 연결된 프로젝트의
+훅은 그대로 유지되므로 `setup`을 다시 실행할 필요가 없습니다.
 
 ### 사용과 제거
 
