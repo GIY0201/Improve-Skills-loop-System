@@ -95,12 +95,6 @@ in every connected project before uninstalling the CLI.
 uv run --no-project --with pytest python -m pytest
 ```
 
-### Contributors
-
-- Codex
-- Claude
-- Antigravity
-
 ## 한국어
 
 Codex, Claude Code, Antigravity, Traycer에서 사용할 수 있는 로컬 스킬 학습 엔진입니다.
@@ -191,9 +185,3 @@ CLI를 제거하기 전에 각 프로젝트에서 `teardown`을 실행합니다.
 ```text
 uv run --no-project --with pytest python -m pytest
 ```
-
-### 기여자
-
-- Codex
-- Claude
-- Antigravity
