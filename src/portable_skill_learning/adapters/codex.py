@@ -36,6 +36,7 @@ class NativeTurn:
     workspace_roots: tuple = ()
     started_at: int | None = None
     completed_at: int | None = None
+    user_evidence_only: bool = False
 
 
 def from_hook(payload, surface, profile, env):

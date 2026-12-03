@@ -92,6 +92,10 @@ def _hook(store, adapter):
             _advance(store, project)
             return _prompt_hint(TrialBook(store), event, project, payload.get("prompt"))
         if result == "stored" and event.kind == "stop" and (adapter is codex or event.detail_hash):
+            if event.active:
+                book = ReflectionBook(store)
+                book.finish_without_proposal(project, event)
+                return {}
             reason = ReflectionBook(store).request(project, event)
             if reason:
                 return {"decision": "block", "reason": reason}

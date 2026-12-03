@@ -136,7 +136,9 @@ def test_three_ordinary_inputs_trigger_review_without_reserved_words(scope, monk
         assert event("UserPromptSubmit", turn, prompt="Can you revise the report?") == {}
         result = event("Stop", turn, last_assistant_message="I revised the report")
         assert (result.get("decision") == "block") == (turn == "third")
+    assert "end without writing a review report" in result["reason"]
     assert event("Stop", "third", last_assistant_message="I revised the report", stop_hook_active=True) == {}
+    assert ReflectionBook(store).status("p")[0]["state"] == "no-proposal"
     assert event("UserPromptSubmit", "child", prompt="Agent message from test (agent abcd)") == {}
     assert event("Stop", "child", last_assistant_message="temporary reply") == {}
 

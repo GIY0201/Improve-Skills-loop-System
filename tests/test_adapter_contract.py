@@ -6,8 +6,9 @@ import pytest
 
 from portable_skill_learning import store as store_module
 from portable_skill_learning.adapters.codex import from_hook, locate_binding, read_turn
+from portable_skill_learning.reflection import ReflectionBook, annotate
 from portable_skill_learning.store import Event, Store, configured_path, digest
-from portable_skill_learning.worker import process
+from portable_skill_learning.worker import process, settle_reflections
 
 PROMPT = "Fix the document after review."
 
@@ -46,7 +47,8 @@ def rollout(tmp_path, *, text=PROMPT, final=True, child=False, a2a=False, runtim
     if command_cwd is not None:
         items.append({"type": "event_msg", "payload": {
             "type": "item_completed", "turn_id": "turn", "thread_id": "session",
-            "item": {"type": "CommandExecution", "cwd": command_cwd.as_uri(), "exit_code": 0}}})
+            "item": {"type": "CommandExecution", "cwd": command_cwd.as_uri(), "exit_code": 0,
+                     "status": "completed", "command": "python -m pytest", "aggregatedOutput": "Three checks passed"}}})
     if final:
         items.append({"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn","root_turn_id":"turn"}})
     path.write_text("".join(json.dumps(row) + "\n" for row in items), encoding="utf-8")
@@ -137,6 +139,42 @@ def test_traycer_support_root_preserves_project_scope(tmp_path, monkeypatch, sce
     process(store, "p")
 
     assert store.work("p")[0]["state"] == expected
+
+
+@pytest.mark.parametrize("basis", ["user-correction", "verified-fix"])
+def test_traycer_extra_unregistered_roots_allow_only_human_correction(tmp_path, monkeypatch, basis):
+    account = tmp_path / "account"
+    support = account / ".traycer"
+    support.mkdir(parents=True)
+    foreign = tmp_path / "auxiliary-workspace"
+    foreign.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: account))
+    fixture = tmp_path / "fixture"
+    prompt = "From now on, include source labels in document summaries."
+    root, sessions, transcript = rollout(fixture, text=prompt, runtime="traycer",
+                                         sessions=account / ".codex" / "sessions",
+                                         extra_roots=[support, foreign], command_cwd=fixture / "project")
+    store = Store(tmp_path / "state")
+    store.register("p", root)
+    store.bind("p", "codex", "traycer-ambient", "profile", sessions)
+    def event(kind, **fields):
+        return Event(str(root), "codex", "traycer-ambient", "profile", "session", "turn", kind,
+                     transcript=str(transcript), **fields)
+
+    store.ingest(annotate(event("input", prompt_hash=digest(prompt.encode())), prompt))
+    stop = event("stop")
+    store.ingest(stop)
+    book = ReflectionBook(store)
+    assert book.request("p", stop)
+    ticket = book.ticket_for("p", stop)
+    book.stage(ticket, root, {"skill": "summary-sources", "base": None,
+                            "triggers": ["document summaries"], "procedure": "Include source labels.",
+                            "verification": "Check for one source label per summary.", "basis": basis,
+                            "evidence": prompt if basis == "user-correction" else "Three checks passed"})
+    store.ingest(event("stop", active=True))
+
+    assert bool(settle_reflections(store, "p")) is (basis == "user-correction")
+    assert book.status("p")[0]["state"] == ("saved" if basis == "user-correction" else "discarded")
 
 
 def test_shared_transcripts_preserve_explicit_managed_profile_identity(tmp_path, monkeypatch):

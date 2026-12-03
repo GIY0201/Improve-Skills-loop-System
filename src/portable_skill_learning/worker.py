@@ -3,6 +3,7 @@
 import json
 import re
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from .adapters import antigravity, claude
@@ -55,22 +56,30 @@ def parse_correction(prompt, root, *, proof_window=None):
             "artifact_hash": digest(data)}
 
 
-def _work_root(store, project, binding, record, events):
+def _work_scope(store, project, binding, record, events):
     root = store.root_for(project, record.cwd)
     if root is None or any(store.root_for(project, event.cwd) != root for event in events):
-        return None
+        return None, False
     native_roots = [Path(path).resolve() for path in record.workspace_roots]
     support = traycer_support_root(binding)
     if support in native_roots and store.outside_all_projects(support):
         native_roots = [path for path in native_roots if path != support]
         if not native_roots:
-            return None
+            return None, False
         for item in record.reads:
             if item.get("type") in ("CommandExecution", "commandExecution"):
                 cwd = native_command_cwd(item)
                 if cwd is None or store.root_for(project, cwd) != root:
-                    return None
-    return root if all(store.root_for(project, path) == root for path in native_roots) else None
+                    return None, False
+        attached = [path for path in native_roots if store.root_for(project, path) != root]
+        # Traycer advertises additional workspace roots even for a project-local
+        # turn. Only the attributed human input can be used in that case.
+        if (attached and binding["tool"] == "codex" and root in native_roots
+                and all(store.outside_all_projects(path) for path in attached)):
+            return root, True
+    if all(store.root_for(project, path) == root for path in native_roots):
+        return root, False
+    return None, False
 
 
 def _inspect(store, work, binding, *, events=None, after_reflection=False):
@@ -92,9 +101,12 @@ def _inspect(store, work, binding, *, events=None, after_reflection=False):
         record = read_turn(*native)
     if record.state != "confirmed":
         return record, None
-    root = _work_root(store, work["project"], binding, record, events)
+    root, user_only = _work_scope(store, work["project"], binding, record, events)
     if root is None:
         return NativeTurn("excluded", "native turn did not stay in the same registered root"), None
+    if user_only:
+        record = replace(record, reads=(), user_evidence_only=True,
+                         reason="native user input attributed to the project in a multi-root Traycer workspace")
     return record, root
 
 
@@ -175,7 +187,9 @@ def process(store, project):
         stats[record.state] += 1
         if root is not None:
             _confirm(store, work, record)
-            lesson = parse_correction(record.prompt, root, proof_window=(record.started_at, record.completed_at))
+            lesson = None
+            if not record.user_evidence_only:
+                lesson = parse_correction(record.prompt, root, proof_window=(record.started_at, record.completed_at))
             if lesson:
                 stats["proposals"].append(book.propose(work, lesson))
         else:
