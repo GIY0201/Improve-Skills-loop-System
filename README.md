@@ -82,9 +82,166 @@ during the completed turn and contains the expected line.
    version produced each output. From these scores the engine recommends keeping
    the trial, extending it or rolling it back. Apply the result with `keep` or
    `rollback`.
-3. On Windows, `skill-learning schedule` registers the review in Task Scheduler.
-   If the computer is asleep at the scheduled time, the review runs after it
-   wakes.
+
+#### Prepare a review
+
+Run `skill-learning status --project .` from the connected project. In `active`,
+find the trial for the Codex profile that will run the review. Copy its `skill`
+and `profile` for the commands below, and put its `current` version ID in
+`trial`. Use a model ID and effort available to that signed-in Codex profile.
+
+Save `review.json` with one to four cases held out when creating the trial.
+Replace the example IDs and case with your own.
+
+```json
+{
+  "trial": "replace-with-current-version",
+  "model": "replace-with-model-id",
+  "effort": "medium",
+  "cases": [
+    {
+      "id": "case-1",
+      "prompt": "List the assignments and keep the owner next to each one. Mina checks the build. Pat updates the checklist.",
+      "rubric": "Both actions are present and each is paired with the original owner.",
+      "materials": {}
+    }
+  ]
+}
+```
+
+For cases with fixtures, `materials` maps paths relative to `review.json` to
+the SHA-256 hashes of their UTF-8 text files. Use a new `--round` ID when
+changing the trial, the manifest, or the profile. The engine resumes an
+unfinished round and reuses the results of a completed round.
+
+#### Windows one-time review
+
+From the project directory in PowerShell, replace `standalone`,
+`example-skill` and the date and time with your values. `--due` takes a date,
+time and UTC offset. The example is 05:00 in Korea (UTC+09:00).
+
+```powershell
+skill-learning schedule `
+  --project . --profile 'standalone' --skill 'example-skill' `
+  --round 'round-1' --manifest '.\review.json' `
+  --account (whoami) --due '2027-01-15T05:00:00+09:00'
+```
+
+The command returns the task name. Check its next run in Task Scheduler.
+The task uses the signed-in Windows account and can start after sleep when
+the account is available.
+
+#### Run a review daily
+
+Use a daily OS trigger at 05:00 local time to call `review`. Use absolute
+paths and the account with the connected Codex profile. Each scheduled
+command reviews its specified round. For a new trial, update the manifest
+and give the scheduled command a new round ID. Give each project's task
+its own name and paths.
+
+Make sure the scheduled account can find `codex` on its `PATH`. If you use a
+custom state directory, pass `--state` with its absolute path before
+`review` or `schedule`.
+
+**Windows.** In Task Scheduler, create a daily trigger at 05:00 and a
+**Start a program** action. Set **Program/script** to the full path shown
+by `(Get-Command skill-learning).Source`. Use the arguments below, replacing
+the paths, profile and skill. Run the task as the signed-in user.
+[Windows daily trigger example](https://learn.microsoft.com/en-us/windows/win32/taskschd/starting-an-executable-daily)
+
+```text
+review --project "C:\path\to\project" --profile standalone --skill example-skill --round round-1 --manifest "C:\path\to\review.json"
+```
+
+#### Linux and macOS
+
+Register `review` with the OS scheduler. Save the following as
+`run-skill-review.sh` and use `command -v skill-learning` and `command -v codex`
+to find the installed executables. Replace the example paths, profile and
+skill. Include the directory holding `codex` in the scheduled program's `PATH`.
+
+```sh
+#!/bin/sh
+set -eu
+export PATH="/absolute/path/to/codex-bin:$PATH"
+exec "/absolute/path/to/skill-learning" review \
+  --project "/absolute/path/to/project" --profile standalone \
+  --skill example-skill --round round-1 --manifest "/absolute/path/to/review.json"
+```
+
+<details>
+<summary>Linux with systemd</summary>
+
+Create `~/.config/systemd/user/skill-review.service`.
+
+```ini
+[Service]
+Type=oneshot
+ExecStart=/bin/sh "/absolute/path/to/run-skill-review.sh"
+```
+
+Create `~/.config/systemd/user/skill-review.timer`.
+
+```ini
+[Timer]
+OnCalendar=*-*-* 05:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+Load the files, enable the timer and check the next run.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now skill-review.timer
+systemctl --user list-timers skill-review.timer
+```
+
+See the [systemd timer documentation](https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html).
+
+</details>
+
+<details>
+<summary>macOS with launchd</summary>
+
+Create `~/Library/LaunchAgents/com.example.skill-review.plist`.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>Label</key>
+    <string>com.example.skill-review</string>
+    <key>ProgramArguments</key>
+    <array>
+      <string>/bin/sh</string>
+      <string>/absolute/path/to/run-skill-review.sh</string>
+    </array>
+    <key>StartCalendarInterval</key>
+    <dict>
+      <key>Hour</key>
+      <integer>5</integer>
+      <key>Minute</key>
+      <integer>0</integer>
+    </dict>
+  </dict>
+</plist>
+```
+
+Validate and load it from the signed-in account.
+
+```sh
+plutil -lint "$HOME/Library/LaunchAgents/com.example.skill-review.plist"
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.example.skill-review.plist"
+launchctl print "gui/$(id -u)/com.example.skill-review"
+```
+
+See [Apple's scheduled job documentation](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/ScheduledJobs.html).
+
+</details>
 
 ### Install and connect a project
 
@@ -335,8 +492,48 @@ Codex나 Gemini도 다음 요청에서 그 스킬을 쓸 수 있습니다. 검�
 2. 어느 버전의 결과인지 모르는 독자의 점수를 `skill-learning assess`로 기록합니다.
    엔진은 이 점수로 시험판 유지, 시험 연장, 직전판 복구 중 하나를 제안합니다.
    결과는 `keep`이나 `rollback`으로 반영합니다.
-3. Windows에서는 `skill-learning schedule`이 검토를 작업 스케줄러에 등록합니다.
-   예약 시각에 컴퓨터가 절전 중이었다면 깨어난 뒤 실행합니다.
+
+#### 평가 예약 설정
+
+연결된 프로젝트 폴더에서 `skill-learning status --project .`을 실행합니다.
+`active`에서 평가에 쓸 Codex 프로필의 시험판을 찾아 `skill`과 `profile`을
+명령에 넣고, `current` 버전 ID를 평가용 JSON의 `trial`에 넣습니다.
+해당 계정에서 쓸 수 있는 모델 ID와 추론 수준을 지정하고, 시험판을 만드는 데
+쓰지 않은 과제를 1~4개 넣습니다. [평가용 JSON 예시](#prepare-a-review)
+
+**Windows 일회 예약**은 프로젝트 폴더에서 PowerShell로 아래처럼 등록합니다.
+`standalone`과 `example-skill`을 자신의 값으로 바꾸고 원하는 날짜, 시각,
+UTC 오프셋을 `--due`에 넣습니다.
+예시의 `05:00:00+09:00`은 한국시간 새벽 5시입니다.
+
+```powershell
+skill-learning schedule `
+  --project . --profile 'standalone' --skill 'example-skill' `
+  --round 'round-1' --manifest '.\review.json' `
+  --account (whoami) --due '2027-01-15T05:00:00+09:00'
+```
+
+명령이 출력한 작업 이름으로 Windows 작업 스케줄러에서 다음 실행을 확인합니다.
+예약에 지정한 계정으로 로그인해 있어야 하며, 절전 중 놓친 작업은 복귀 후
+실행할 수 있습니다.
+
+**매일 새벽 5시**에 실행하려면 운영체제 예약에 `skill-learning review` 명령을
+등록합니다. 실행 파일, 프로젝트와 JSON에는 절대 경로를 사용하고, Codex를 연결한
+계정으로 실행합니다. 예약의 `PATH`에서 `codex`를 찾을 수 있어야 합니다.
+별도 상태 디렉터리를 쓴다면 명령의 `review`나 `schedule` 앞에
+`--state`와 그 절대 경로를 넣습니다.
+
+- **Windows**에서는 작업 스케줄러에서 매일 05:00 트리거와 **프로그램 시작**
+  동작을 추가합니다. [프로그램 경로와 인수 예시](#run-a-review-daily)
+- **Linux**에서 systemd를 쓴다면 사용자 서비스와 타이머를 만들고
+  `OnCalendar=*-*-* 05:00:00`을 지정합니다. [systemd 설정 예시](#linux-and-macos)
+- **macOS**에서는 사용자 LaunchAgent의 `StartCalendarInterval`에
+  `Hour` 5와 `Minute` 0을 지정합니다. [launchd 설정 예시](#linux-and-macos)
+
+예약 작업은 지정한 시험판과 평가 회차를 실행합니다. 같은 회차를 다시 실행하면
+미완료 비교를 이어가고 완료된 결과를 재사용합니다. 다른 시험판을 평가하려면
+JSON의 `trial`과 예약 명령의 `--round`를 바꿉니다. 여러 프로젝트를 평가할 때는
+각 프로젝트에 별도 작업 이름과 경로를 지정합니다.
 
 ### 설치와 프로젝트 연결
 
