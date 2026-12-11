@@ -38,7 +38,7 @@ def write_codex_config(home, root, events, *, trust_folder=True):
 def test_codex_approval_reads_folder_trust_and_each_hook(sandbox):
     home, root, store = sandbox
     (home / ".codex").mkdir()
-    result = install.setup(store, root, ["codex"])
+    result = install.setup(store, root, ["codex"], codex_scope="project")
     [pending] = guidance.codex_approval(store, result["project"], root)
     assert pending["folder_trusted"] is False and pending["hooks_approved"] == 0
     assert pending["hooks_expected"] == 4 and not pending["approved"]
@@ -59,7 +59,7 @@ def test_codex_approval_counts_hooks_after_existing_groups(sandbox):
     hooks_file.parent.mkdir()
     other = {"hooks": [{"type": "command", "command": "other-hook"}]}
     hooks_file.write_text(json.dumps({"hooks": {"Stop": [other]}}), encoding="utf-8")
-    result = install.setup(store, root, ["codex"])
+    result = install.setup(store, root, ["codex"], codex_scope="project")
     keys = guidance.engine_hook_keys(hooks_file)
     assert any(key.endswith(":stop:1:0") for key in keys) and len(keys) == 4
     [status] = guidance.codex_approval(store, result["project"], root)
@@ -103,7 +103,7 @@ def test_setup_next_steps_and_stderr_text(sandbox, monkeypatch, capsys):
     home, root, store = sandbox
     (home / ".codex").mkdir()
     monkeypatch.setattr(sys, "argv", ["skill-learning", "--state", str(store.directory),
-                                      "setup", "--project", str(root), "--target", "codex"])
+                                      "setup", "--project", str(root), "--target", "codex", "--codex-scope", "project"])
     cli.main()
     captured = capsys.readouterr()
     result = json.loads(captured.out)

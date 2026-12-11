@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "improve-skills-loop-system"
-version = "0.1.5"
+version = "0.1.7"
 requires-python = ">=3.11"
 description = "Project-local skill learning, shared trials and replay evidence"
 readme = "README.md"

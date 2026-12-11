@@ -131,7 +131,28 @@ The command returns the task name. Check its next run in Task Scheduler.
 The task uses the signed-in Windows account and can start after sleep when
 the account is available.
 
-#### Run a review daily
+#### Run reviews daily
+
+Use one user-level task for all connected projects on Windows:
+
+```powershell
+skill-learning daily-review --dry-run
+skill-learning daily-install --account "$env:USERDOMAIN\$env:USERNAME" --at 05:00
+```
+
+The task reads the project list each time it runs. Each project uses
+`~/.portable-skill-learning/daily-reviews/<project-id>/review-queue/<skill>.json`
+by default. Find its exact queue in the dry-run report, and put the manifest and
+its fixtures there. Each daily run starts or resumes up to one ready comparison
+per project and writes `daily-reviews/last-run.json` in the state directory.
+A manifest defaults to Codex. Set `"tool": "claude"` in a Claude review manifest.
+A manifest can name a connected `profile`; otherwise the runner prefers
+`traycer-ambient` and can use another matching profile. Keep existing queue paths
+with a repeatable `--queue PROJECT DIRECTORY` on `daily-install` and on preview runs.
+The shared job runs under the Windows account's interactive token and uses local time.
+On other operating systems, schedule `skill-learning daily-review` with the OS scheduler.
+
+The fixed-round instructions below are for scheduling a specific review manifest.
 
 Use a daily OS trigger at 05:00 local time to call `review`. Use absolute
 paths and the account with the connected Codex profile. Each scheduled
@@ -270,9 +291,8 @@ uv tool install improve-skills-loop-system; if ($LASTEXITCODE -eq 0) { & (Join-P
 uv tool install improve-skills-loop-system && "$(uv tool dir --bin)/skill-learning" setup
 ```
 
-`setup` detects local clients and binds their transcript directories. It adds
-the engine's hooks to the three project settings files below and preserves
-existing settings and hook entries. You can preview the changes or limit the
+`setup` detects local clients, binds their transcript directories and adds the
+engine's hooks while preserving existing settings and hook entries. You can preview the changes or limit the
 installation to particular clients:
 
 ```text
@@ -281,11 +301,31 @@ skill-learning setup --project <project-folder> --target codex --target traycer
 skill-learning doctor --project .
 ```
 
-Run `setup` in each project folder. Clients read hooks only from the folder a
-session runs in, so a parent folder such as `D:\projects` does not cover the
-projects inside it. `setup` prints a warning when the folder holds several
-projects. The generated project settings contain machine-specific paths. Keep
-these entries local when committing shared settings files.
+Run `setup` in each project you want to connect. Codex reuses the learning hooks
+in `$CODEX_HOME/hooks.json` and enables collection only for the approved project
+root and selected Codex profiles. Without a custom `CODEX_HOME`, the file is
+`~/.codex/hooks.json`. Claude Code and Antigravity use their project settings.
+Keep generated project entries with machine-specific paths local. Use
+`skill-learning setup --target codex --codex-scope project` for a project-local
+Codex installation when you cannot use the user hook file.
+
+#### Offer to connect new folders
+
+Run this once to add a startup check to detected Codex and Claude Code profiles,
+including detected Traycer profiles:
+
+```text
+skill-learning onboarding-install --dry-run
+skill-learning onboarding-install
+```
+
+Approve the new user-level Codex hook in `/hooks` and start a new session. The
+check looks at the current project on startup. For an unconnected folder, the
+assistant asks whether to connect before starting the first requested task.
+Connect runs project setup after consent. Skip applies to the current session,
+and Exclude suppresses the question for that folder. Restore the question with
+`skill-learning onboarding-exclude --project <folder> --include`. Remove the startup
+check with `skill-learning onboarding-install --remove`.
 
 #### Choose clients with `--target`
 
@@ -327,12 +367,11 @@ before running `setup`.
 `setup` prints the remaining steps in the terminal. Its JSON output lists the
 same steps under `next_steps`.
 
-1. Approve the Codex hooks. Codex runs a project hook only after you trust the
-   project folder and review the hook, and `setup` cannot do this for you. It
-   prints one command for each Codex profile it found, including Traycer's
-   managed profiles. Run each command, trust the folder if Codex asks, then open
-   `/hooks` and trust every hook from `.codex/hooks.json`. Codex asks again
-   whenever a hook definition changes.
+1. Open `/hooks` and trust the generated learning hooks in the Codex profile
+   you use. Approve the user hooks once per profile and again if their definitions
+   change. `setup` prints a launch command for each detected profile, including
+   Traycer-managed profiles. With `--codex-scope project`, Codex may also ask you
+   to trust the project folder.
 2. If Antigravity asks whether to trust the workspace hooks, allow it. Claude
    Code needs no approval.
 3. Start a new chat or session. Clients read hook settings when a session
@@ -347,9 +386,9 @@ there with `path must be shorter than SUN_LEN`. The printed command adds
 
 ### Supported connections
 
-| Client | Project settings | Available workflow |
+| Client | Hook or binding location | Available workflow |
 | --- | --- | --- |
-| Codex CLI and Traycer Codex | `.codex/hooks.json` | End-of-turn learning, shared trials, native verification and replay |
+| Codex CLI and Traycer Codex | `$CODEX_HOME/hooks.json` (user), optional `.codex/hooks.json` (project) | End-of-turn learning, shared trials, native verification and replay |
 | Claude Code and Traycer Claude Code | `.claude/settings.json` | End-of-turn learning, shared trials, native verification and replay |
 | Antigravity App and CLI | `.agents/hooks.json` | End-of-turn learning with a correlated parent `Stop`, shared trials and native file-read evidence |
 | Traycer Antigravity ACP | Transcript binding | Selected transcript import only |
@@ -371,6 +410,11 @@ Run this from any folder.
 ```text
 uv tool upgrade improve-skills-loop-system
 ```
+
+To switch an existing project to the user hooks, rerun `skill-learning setup` in
+that project with its previous targets. Existing project hooks remain available
+while you approve the user hooks. Each Codex event is handled once if both hooks
+run. Existing learning evidence and review schedules keep using the same state.
 
 To use the latest commit on `main` before it is released, install from GitHub
 instead. This needs Git.
@@ -398,16 +442,18 @@ options, approve the new Codex hooks if applicable, and start a new session.
 `skill-learning status --project .` lists the skill versions and the state of
 each connection. Every command lists its options with `--help`.
 
-Run these commands from a connected project when removing the engine:
+Run `skill-learning teardown` in each connected project. It revokes the
+project's user-hook connection, removes its managed project hooks, and keeps its
+existing settings and learning evidence. Once projects are disconnected, remove
+the shared Codex learning hooks:
 
 ```text
-skill-learning teardown
-uv tool uninstall improve-skills-loop-system
+skill-learning codex-user-uninstall
 ```
 
-`teardown` removes the hook entries installed by setup in that project. It
-retains existing settings, local evidence and the project registration. Run it
-in every connected project before uninstalling the CLI.
+If you installed the optional startup check, run
+`skill-learning onboarding-install --remove`. Then remove the package with
+`uv tool uninstall improve-skills-loop-system`.
 
 ### Development
 
@@ -517,7 +563,25 @@ skill-learning schedule `
 예약에 지정한 계정으로 로그인해 있어야 하며, 절전 중 놓친 작업은 복귀 후
 실행할 수 있습니다.
 
-**매일 새벽 5시**에 실행하려면 운영체제 예약에 `skill-learning review` 명령을
+Windows에서는 사용자 계정에 공통 작업을 한 번 등록합니다.
+
+```powershell
+skill-learning daily-review --dry-run
+skill-learning daily-install --account "$env:USERDOMAIN\$env:USERNAME" --at 05:00
+```
+
+공통 작업은 실행할 때마다 연결된 프로젝트를 찾습니다. 기본 평가 파일 경로는
+`~/.portable-skill-learning/daily-reviews/<프로젝트-ID>/review-queue/<스킬>.json`입니다.
+미리보기에서 프로젝트별 경로를 확인하고 평가 매니페스트와 테스트 자료를 그곳에
+둡니다. 준비된 프로젝트마다 한 건씩 비교를 시작하거나 이어서 실행하고, 결과를
+상태 디렉터리의 `daily-reviews/last-run.json`에 남깁니다. 매니페스트는 기본으로
+Codex를 사용합니다. Claude 평가에는 `"tool": "claude"`를 지정합니다. `profile`을
+생략하면 `traycer-ambient`를 우선하고 다른 적합한 연결도 확인합니다. 기존 큐를
+계속 쓰려면 공통 등록과 미리보기 명령에 프로젝트별 `--queue PROJECT DIRECTORY`를
+붙입니다. Windows 작업은 해당 계정의 로그인 세션과 로컬 시간을 사용합니다.
+다른 운영체제에서는 OS 스케줄러에 `skill-learning daily-review`를 등록합니다.
+
+특정 평가 매니페스트를 매일 지정해 실행하려면 운영체제 예약에 `skill-learning review` 명령을
 등록합니다. 실행 파일, 프로젝트와 JSON에는 절대 경로를 사용하고, Codex를 연결한
 계정으로 실행합니다. 예약의 `PATH`에서 `codex`를 찾을 수 있어야 합니다.
 별도 상태 디렉터리를 쓴다면 명령의 `review`나 `schedule` 앞에
@@ -561,8 +625,8 @@ uv tool install improve-skills-loop-system; if ($LASTEXITCODE -eq 0) { & (Join-P
 uv tool install improve-skills-loop-system && "$(uv tool dir --bin)/skill-learning" setup
 ```
 
-`setup`은 설치된 도구를 감지하고 대화 기록 경로를 등록합니다. 아래 표에 나온 프로젝트
-설정 파일에 엔진 훅을 추가하고 기존 설정과 훅 항목을 보존합니다. 변경 내용을
+`setup`은 설치된 도구를 감지하고 대화 기록 경로를 등록합니다. 엔진 훅을
+추가할 때 기존 설정과 훅 항목을 보존합니다. 변경 내용을
 미리 확인하거나 연결할 도구를 직접 지정할 수 있습니다.
 
 ```text
@@ -571,11 +635,29 @@ skill-learning setup --project <project-folder> --target codex --target traycer
 skill-learning doctor --project .
 ```
 
-`setup`은 프로젝트 폴더마다 실행합니다. 도구는 세션이 실행되는 폴더의 훅만 읽기
-때문에, `D:\projects` 같은 상위 폴더에 설치하면 그 안의 프로젝트에는 적용되지 않습니다.
-하위에 프로젝트가 여러 개인 폴더에서 실행하면 `setup`이 경고를 출력합니다. 생성된
-설정에는 컴퓨터별 경로가 들어 있으므로, 저장소에 공유 설정을 커밋할 때 이 항목은
-로컬에 남겨 둡니다.
+연결할 프로젝트마다 `setup`을 실행합니다. Codex 학습 훅은 사용자 프로필의
+`$CODEX_HOME/hooks.json`에 한 번 설치하고, 연결을 승인한 프로젝트와 프로필에서만
+학습합니다. `CODEX_HOME`을 따로 지정하지 않았다면 `~/.codex/hooks.json`을 사용합니다.
+Claude Code와 Antigravity는 프로젝트 설정을 사용합니다. 생성된 프로젝트 설정의
+컴퓨터별 경로는 로컬에 보관합니다. Codex 사용자 훅을 설치할 수 없는 환경에서는 `skill-learning setup --target codex --codex-scope project`로
+프로젝트별 훅을 설치할 수 있습니다.
+
+#### 새 작업 폴더에서 연결 확인
+
+다음 명령으로 감지된 Codex와 Claude Code 사용자 프로필에 시작 확인을 추가합니다.
+감지된 Traycer 프로필도 포함합니다.
+
+```text
+skill-learning onboarding-install --dry-run
+skill-learning onboarding-install
+```
+
+Codex에서는 `/hooks`에서 새 사용자 훅을 승인한 뒤 새 세션을 시작합니다.
+아직 연결되지 않은 폴더를 열면 첫 요청에 착수하기 전에 연결 여부를 묻습니다.
+연결을 선택하면 동의를 받은 뒤 프로젝트 설정을 진행합니다. 건너뛰기는 이번 세션에만
+적용하고, 폴더 제외를 선택하면 이후 세션에서도 질문을 숨깁니다.
+`skill-learning onboarding-exclude --project <폴더> --include`로 다시 질문을 표시할 수
+있습니다. 시작 확인을 제거하려면 `skill-learning onboarding-install --remove`를 실행합니다.
 
 #### `--target`으로 연결할 도구 고르기
 
@@ -615,12 +697,10 @@ skill-learning setup --target claude
 `setup`은 남은 단계를 터미널에 출력하고, JSON 출력의 `next_steps`에도 같은 내용을
 담습니다.
 
-1. Codex 훅을 승인합니다. Codex는 사용자가 프로젝트 폴더를 신뢰하고 훅을 검토한
-   뒤에만 프로젝트 훅을 실행하며, 이 승인은 `setup`이 대신할 수 없습니다. `setup`은
-   찾은 Codex 프로필마다 명령을 하나씩 출력하고, Traycer의 관리 프로필도 포함합니다.
-   각 명령을 실행해 Codex가 폴더 신뢰를 물으면 신뢰를 고르고, `/hooks`에서
-   `.codex/hooks.json`의 훅을 모두 승인합니다. 훅 정의가 바뀌면 Codex가 다시 승인을
-   요청합니다.
+1. 사용할 Codex 프로필에서 `/hooks`를 열고 새 학습 훅을 승인합니다. 사용자 훅은
+   프로필마다 한 번 승인하고, 훅 정의가 바뀌면 다시 승인합니다. `setup`은 Traycer의 관리
+   프로필을 포함해 감지된 각 프로필의 실행 명령을 출력합니다. `--codex-scope project`로
+   설치한 경우에는 Codex가 프로젝트 폴더의 신뢰도 물을 수 있습니다.
 2. Antigravity가 작업 공간 훅을 신뢰할지 물으면 허용합니다. Claude Code는 승인이
    필요 없습니다.
 3. 새 채팅이나 세션을 시작합니다. 도구는 세션을 시작할 때 훅 설정을 읽으므로, 이미
@@ -633,9 +713,9 @@ Traycer 관리 프로필은 경로가 길어서 Codex CLI가 `path must be short
 
 ### 지원 범위
 
-| 실행 환경 | 프로젝트 설정 | 지원 기능 |
+| 실행 환경 | 훅 또는 연결 위치 | 지원 기능 |
 | --- | --- | --- |
-| Codex CLI와 Traycer Codex | `.codex/hooks.json` | 턴 종료 시 학습, 시험판 공유, 로컬 검증과 재실행 |
+| Codex CLI와 Traycer Codex | 사용자 `$CODEX_HOME/hooks.json`, 선택 시 프로젝트 `.codex/hooks.json` | 턴 종료 시 학습, 시험판 공유, 로컬 검증과 재실행 |
 | Claude Code와 Traycer Claude Code | `.claude/settings.json` | 턴 종료 시 학습, 시험판 공유, 로컬 검증과 재실행 |
 | Antigravity App과 CLI | `.agents/hooks.json` | 입력과 `Stop`을 대조한 턴의 학습, 시험판 공유, 파일 읽기 확인 |
 | Traycer Antigravity ACP | 대화 기록 경로 등록 | 선택한 기록 가져오기 |
@@ -656,6 +736,11 @@ skill-learning import-antigravity --project . --profile traycer-acp --transcript
 ```text
 uv tool upgrade improve-skills-loop-system
 ```
+
+기존 프로젝트를 사용자 훅으로 연결하려면 이전에 지정한 도구 옵션으로 프로젝트에서
+`skill-learning setup`을 다시 실행합니다. 사용자 훅을 승인하는 동안 기존 프로젝트
+훅을 계속 사용할 수 있습니다. 두 훅이 같은 Codex 이벤트를 받아도 한 번만 처리합니다.
+기존 학습 근거와 평가 예약은 같은 상태 저장소를 사용합니다.
 
 릴리스 전의 `main` 최신 커밋을 쓰려면 GitHub에서 설치합니다. 이 방법에는 Git이
 필요합니다.
@@ -683,16 +768,17 @@ uv tool install improve-skills-loop-system
 `skill-learning status --project .`는 스킬 버전과 연결별 상태를 보여 줍니다.
 각 명령의 옵션은 `--help`로 확인합니다.
 
-엔진을 제거하려면 연결된 프로젝트 폴더에서 다음 명령을 실행합니다.
+연결한 프로젝트마다 `skill-learning teardown`을 실행합니다. 해당 프로젝트의
+사용자 훅 연결을 해제하고 제품이 추가한 프로젝트 훅을 제거합니다. 기존 설정과
+학습 근거는 보존합니다. 모든 프로젝트를 해제한 뒤 공용 학습 훅과 패키지를 제거합니다.
 
 ```text
-skill-learning teardown
-uv tool uninstall improve-skills-loop-system
+skill-learning codex-user-uninstall
 ```
 
-`teardown`은 해당 프로젝트에서 `setup`으로 추가한 훅을 제거합니다. 기존 설정과
-로컬 검증 근거, 프로젝트 등록 정보는 보존합니다. 여러 프로젝트를 연결했다면
-CLI를 제거하기 전에 각 프로젝트에서 `teardown`을 실행합니다.
+선택 사항인 시작 확인도 설치했다면 `skill-learning onboarding-install --remove`를
+실행합니다. 마지막으로 `uv tool uninstall improve-skills-loop-system`으로 패키지를
+제거합니다.
 
 ### 개발
 

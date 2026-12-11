@@ -13,8 +13,8 @@ import tomllib
 from pathlib import Path
 from shlex import quote as posix_quote
 
-from .adapters import antigravity
-from .install import COMMAND_MODULE
+from .adapters import antigravity, codex
+from .install import COMMAND_MODULE, _installed_codex_user
 
 PROJECT_MARKERS = (".git", ".codex", ".claude", ".agents", "pyproject.toml", "package.json",
                    "Cargo.toml", "go.mod", "pom.xml", "build.gradle", "requirements.txt", "setup.py")
@@ -42,9 +42,8 @@ def parent_folder_warning(root):
     if not found:
         return []
     names = ", ".join(found[:5]) + (", ..." if len(found) > 5 else "")
-    return [f"{root} contains {len(found)} project folders ({names}). Clients read hooks only from "
-            "the folder a session runs in, so sessions inside those folders are not collected. "
-            "Run setup in each project folder instead."]
+    return [f"{root} contains {len(found)} project folders ({names}). "
+            "Run setup in each project folder you want to connect."]
 
 
 def _snake(event):
@@ -55,7 +54,7 @@ def _key(source, rest):
     return os.path.normcase(os.path.abspath(source)) + ":" + rest
 
 
-def engine_hook_keys(hooks_file):
+def engine_hook_keys(hooks_file, *, user_scope=None):
     """Codex approval keys for the engine hooks in a project hooks.json."""
     try:
         document = json.loads(Path(hooks_file).read_bytes())
@@ -63,11 +62,15 @@ def engine_hook_keys(hooks_file):
         return []
     events = document.get("hooks") if isinstance(document, dict) else None
     keys = []
-    for event, groups in (events or {}).items():
+    for event, groups in (events.items() if isinstance(events, dict) else ()):
         for group_index, group in enumerate(groups if isinstance(groups, list) else []):
             hooks = group.get("hooks") if isinstance(group, dict) else None
             for hook_index, hook in enumerate(hooks if isinstance(hooks, list) else []):
-                if isinstance(hook, dict) and COMMAND_MODULE in str(hook.get("command", "")):
+                command = hook.get("command") if isinstance(hook, dict) else None
+                if not isinstance(command, str) or COMMAND_MODULE not in command:
+                    continue
+                is_user = command.endswith(" hook --scope user")
+                if user_scope is None or is_user == user_scope:
                     keys.append(_key(hooks_file, f"{_snake(event)}:{group_index}:{hook_index}"))
     return keys
 
@@ -127,10 +130,9 @@ def _profiles(store, project):
         if binding["tool"] != "codex":
             continue
         home = Path(binding["sessions"]).parent
-        entry = profiles.setdefault(os.path.normcase(str(home)), {"home": home, "surfaces": set(), "profile": None})
+        entry = profiles.setdefault(os.path.normcase(str(home)), {"home": home, "surfaces": set(), "bindings": set()})
         entry["surfaces"].add(binding["surface"])
-        if binding["surface"] == "traycer-managed":
-            entry["profile"] = binding["profile"]
+        entry["bindings"].add((binding["surface"], binding["profile"]))
     for entry in profiles.values():
         if "traycer-managed" in entry["surfaces"]:
             entry["label"] = f"Traycer managed Codex profile ({entry['home'].name})"
@@ -146,21 +148,26 @@ def _profiles(store, project):
 def codex_approval(store, project, root):
     """Folder trust and hook approvals that Codex recorded for this project, per profile."""
     root = Path(root).resolve()
-    expected = engine_hook_keys(root / ".codex" / "hooks.json")
-    if not expected:
-        return []
+    project_expected = set(engine_hook_keys(root / ".codex" / "hooks.json", user_scope=False))
+    registered = store.codex_user_profiles(root)
     result = []
     for entry in _profiles(store, project):
         home = entry["home"].resolve()
+        user = bool(entry["bindings"] & registered)
+        if not user and not project_expected:
+            continue
+        expected = set(engine_hook_keys(home / "hooks.json", user_scope=True)) if user else project_expected
         config = _config(home)
-        if config is None:
-            folder, approved = None, 0
-        else:
-            folder = _folder_trusted(config, root)
-            approved = len(set(expected) & _approved_keys(config))
-        result.append({"profile": entry["label"], "home": str(home), "folder_trusted": folder,
-                       "hooks_approved": approved, "hooks_expected": len(expected),
-                       "approved": bool(folder) and approved == len(expected),
+        folder = None if config is None else _folder_trusted(config, root)
+        keys = _approved_keys(config or {})
+        approved = len(expected & keys)
+        count = len(codex.EVENTS) if user else len(expected)
+        fallback = user and bool(folder) and bool(project_expected) and project_expected <= keys
+        installed = not user or (bool(expected) and _installed_codex_user(store, home))
+        result.append({"profile": entry["label"], "home": str(home), "scope": "user" if user else "project",
+                       "folder_trusted": folder, "hooks_approved": approved, "hooks_expected": count,
+                       "approved": installed and (user or bool(folder)) and approved == count,
+                       "project_fallback_approved": fallback,
                        "command": approval_command(home, root)})
     return result
 
@@ -169,15 +176,18 @@ def _approval_step(approvals):
     pending = [item for item in approvals if not item["approved"]]
     if not pending:
         return "Codex hooks are approved in every detected Codex profile." if approvals else None
-    lines = ["Approve the Codex hooks. Codex runs project hooks only after you review them. "
-             "Run each command, trust the folder if Codex asks, then open /hooks and trust "
-             "every hook from .codex/hooks.json."]
+    lines = ["Approve the Codex hooks. Run each command and open /hooks in that profile. "
+             "User hooks are approved once per profile. For project hooks, also trust the folder if asked."]
     for item in pending:
         if item["folder_trusted"] is None:
             state = "config.toml could not be read"
         else:
-            folder = "trusted" if item["folder_trusted"] else "not trusted"
-            state = f"folder {folder}, hooks {item['hooks_approved']}/{item['hooks_expected']} approved"
+            state = f"{item['scope']} hooks {item['hooks_approved']}/{item['hooks_expected']} approved"
+            if item["scope"] == "project":
+                folder = "trusted" if item["folder_trusted"] else "not trusted"
+                state = f"folder {folder}, {state}"
+            elif item["project_fallback_approved"]:
+                state += ", approved project hooks remain available"
         lines.append(f"   {item['profile']}: {state}\n   {item['command']}")
     return "\n".join(lines)
 

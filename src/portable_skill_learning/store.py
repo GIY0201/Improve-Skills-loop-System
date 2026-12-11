@@ -31,6 +31,10 @@ CREATE TABLE IF NOT EXISTS binding (
     tool TEXT NOT NULL, surface TEXT NOT NULL, profile TEXT NOT NULL, sessions TEXT NOT NULL,
     PRIMARY KEY (project, tool, surface, profile)
 );
+CREATE TABLE IF NOT EXISTS codex_user_scope (
+    root TEXT NOT NULL REFERENCES root(path), surface TEXT NOT NULL, profile TEXT NOT NULL,
+    PRIMARY KEY (root, surface, profile)
+);
 CREATE TABLE IF NOT EXISTS capability (
     project TEXT NOT NULL, tool TEXT NOT NULL, surface TEXT NOT NULL, profile TEXT NOT NULL,
     mode TEXT NOT NULL, state TEXT NOT NULL, evidence TEXT NOT NULL,
@@ -226,28 +230,91 @@ class Store:
         with self.connection() as db:
             return self._route(db, cwd)[1] == "outside-project"
 
+    @staticmethod
+    def _root_for(db, project, path):
+        choices = [Path(row["path"]) for row in
+                   db.execute("SELECT path FROM root WHERE project=?", (project,))
+                   if path.is_relative_to(row["path"])]
+        return max(choices, key=lambda item: len(item.parts), default=None)
+
     def root_for(self, project, cwd):
         if not Path(cwd).is_absolute():
             return None
         path = Path(normalized(cwd))
         with self.connection() as db:
             found, _ = self._route(db, path)
-            if found != project:
-                return None
-            choices = [Path(row["path"]) for row in
-                       db.execute("SELECT path FROM root WHERE project=?", (project,))
-                       if path.is_relative_to(row["path"])]
-        return max(choices, key=lambda item: len(item.parts), default=None)
+            return self._root_for(db, found, path) if found == project else None
+
+    def set_codex_user_scope(self, root, profiles, *, enabled):
+        with self.connection(write=True) as db:
+            sql = ("INSERT OR IGNORE INTO codex_user_scope VALUES (?,?,?)" if enabled else
+                   "DELETE FROM codex_user_scope WHERE root=? AND surface=? AND profile=?")
+            db.executemany(sql, ((normalized(root), surface, profile) for surface, profile in profiles))
+
+    def clear_codex_user_scope(self, root):
+        if self.database.is_file():
+            with self.connection(write=True) as db:
+                if self._has_user_scope(db):
+                    db.execute("DELETE FROM codex_user_scope WHERE root=?", (normalized(root),))
+
+    @staticmethod
+    def _has_user_scope(db):
+        return db.execute("SELECT 1 FROM sqlite_master WHERE name='codex_user_scope'").fetchone() is not None
+
+    def codex_user_profiles(self, root):
+        if not self.database.is_file():
+            return set()
+        with self.connection() as db:
+            if not self._has_user_scope(db):
+                return set()
+            return {tuple(row) for row in db.execute(
+                "SELECT surface,profile FROM codex_user_scope WHERE root=?", (normalized(root),))}
+
+    def codex_user_roots(self, sessions):
+        if not self.database.is_file():
+            return []
+        with self.connection() as db:
+            if not self._has_user_scope(db):
+                return []
+            return [row["root"] for row in db.execute("""
+                SELECT DISTINCT connection.root FROM codex_user_scope AS connection
+                JOIN root ON root.path=connection.root
+                JOIN binding ON binding.project=root.project AND binding.tool='codex'
+                    AND binding.surface=connection.surface AND binding.profile=connection.profile
+                WHERE binding.sessions=? ORDER BY connection.root
+                """, (configured_path(sessions),))]
+
+    def _codex_user_allowed(self, db, project, cwd, surface, profile):
+        cwd = Path(normalized(cwd))
+        root = self._root_for(db, project, cwd)
+        if root is None or not self._has_user_scope(db):
+            return False
+        if not db.execute(
+            "SELECT 1 FROM codex_user_scope WHERE root=? AND surface=? AND profile=?",
+            (str(root), surface, profile),
+        ).fetchone():
+            return False
+        # A separate repository under the linked root needs its own consent.
+        return not any((path / ".git").exists() for path in (cwd, *cwd.parents)
+                       if path.is_relative_to(root) and path != root)
+
+    def codex_user_allowed(self, project, cwd, surface, profile):
+        with self.connection() as db:
+            return self._codex_user_allowed(db, project, cwd, surface, profile)
 
     def bindings(self, project):
         with self.connection() as db:
             return [dict(row) for row in db.execute(
                 "SELECT * FROM binding WHERE project=? ORDER BY tool,surface,profile", (project,))]
 
-    def _preflight(self, db, event):
+    def _preflight(self, db, event, *, codex_user=False):
         project, error = self._route(db, event.cwd)
         if error:
             return project, error
+        if codex_user and (event.tool != "codex" or not self._codex_user_allowed(
+            db, project, event.cwd, event.surface, event.profile
+        )):
+            return project, "not-connected"
         scope = (project, event.tool, event.surface, event.profile)
         if db.execute(
             "SELECT 1 FROM binding WHERE project=? AND tool=? AND surface=? AND profile=?", scope
@@ -261,18 +328,18 @@ class Store:
             return project, "source-conflict"
         return project, None
 
-    def ingest(self, event, *, spool=True, same_project=None):
+    def ingest(self, event, *, spool=True, same_project=None, codex_user=False, deduplicate=False):
         if event.evaluation:
             return "excluded"
         with self.connection() as db:
-            project, error = self._preflight(db, event)
+            project, error = self._preflight(db, event, codex_user=codex_user)
         if error or (same_project is not None and project != same_project):
             return error or "scope-changed"
         text = event.text
         event_id = digest(json_text([project, text]).encode())
         try:
             with self.connection(write=True) as db:
-                current, error = self._preflight(db, event)
+                current, error = self._preflight(db, event, codex_user=codex_user)
                 if error or current != project:
                     return error or "scope-changed"
                 pair = (project, event.tool, event.session)
@@ -282,15 +349,19 @@ class Store:
                     db.execute("""INSERT OR IGNORE INTO work
                         (project,tool,session,turn,surface,profile) VALUES (?,?,?,?,?,?)""",
                         (*pair, event.turn, *scope))
-                db.execute("""INSERT OR IGNORE INTO observation
+                inserted = db.execute("""INSERT OR IGNORE INTO observation
                     (id,project,tool,session,turn,kind,payload) VALUES (?,?,?,?,?,?,?)""",
-                    (event_id, *pair, event.turn, event.kind, text))
+                    (event_id, *pair, event.turn, event.kind, text)).rowcount
+                if deduplicate and not inserted:
+                    return "duplicate"
         except sqlite3.OperationalError as error:
             error_code = getattr(error, "sqlite_errorcode", 0)
             if not spool or error_code & 255 not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                 raise
-            pending_event = self.inbox / (event_id + ".json")
-            body = json_text([project, asdict(event)]).encode()
+            suffix = "-user.json" if codex_user else ".json"
+            pending_event = self.inbox / (event_id + suffix)
+            envelope = [project, asdict(event), "codex-user"] if codex_user else [project, asdict(event)]
+            body = json_text(envelope).encode()
             try:
                 atomic_write(pending_event, body)
             except PermissionError:
@@ -304,8 +375,10 @@ class Store:
         count = 0
         for path in sorted(self.inbox.glob("*.json"))[:limit]:
             try:
-                project, body = json.loads(path.read_text(encoding="utf-8"))
-                self.ingest(Event(**body), spool=False, same_project=project)
+                project, body, *source = json.loads(path.read_text(encoding="utf-8"))
+                if source not in ([], ["codex-user"]):
+                    raise ValueError("Invalid spooled event source")
+                self.ingest(Event(**body), spool=False, same_project=project, codex_user=bool(source))
             except FileNotFoundError:
                 continue
             except sqlite3.OperationalError as error:

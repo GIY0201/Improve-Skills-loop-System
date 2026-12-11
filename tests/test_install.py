@@ -51,7 +51,9 @@ def test_setup_detects_clients_and_is_idempotent(sandbox):
         ("claude", "standalone"), ("claude", "traycer-ambient"), ("claude", "traycer-managed"),
         ("antigravity", "standalone"), ("antigravity", "standalone-app"), ("antigravity", "traycer-acp"),
     }
-    assert len(result["hook_files"]) == 3
+    assert len(result["hook_files"]) == 2
+    assert len(result["codex_user_hook_files"]) == 2
+    assert not (root / ".codex/hooks.json").exists()
     paths = [Path(path) for path in result["hook_files"]]
     contents = [path.read_bytes() for path in paths]
     assert _dispatch(parser.parse_args(args), store) == result
@@ -60,6 +62,8 @@ def test_setup_detects_clients_and_is_idempotent(sandbox):
     uninstall = _dispatch(parser.parse_args(["teardown", "--project", str(root)]), store)
     assert set(uninstall["updated_hook_files"]) == set(result["hook_files"])
     assert all(not path.exists() for path in paths)
+    assert all(Path(path).is_file() for path in result["codex_user_hook_files"])
+    assert store.codex_user_profiles(root) == set()
     assert store.database.exists()
     assert install.teardown(store, root)["updated_hook_files"] == []
 
@@ -77,7 +81,7 @@ def test_adds_hooks_without_losing_other_settings_or_later_edits(sandbox):
     write(local, {"env": {"EXAMPLE": "keep"}})
     if os.name == "posix":
         claude.chmod(0o640)
-    install.setup(store, root, ["codex", "claude"])
+    install.setup(store, root, ["codex", "claude"], codex_scope="project")
     if os.name == "posix":
         assert stat.S_IMODE(claude.stat().st_mode) == 0o640
     assert read(codex)["hooks"]["Stop"][0] == other_hook
@@ -114,11 +118,11 @@ def test_interrupted_setup_can_be_cleaned(sandbox, monkeypatch):
 
     monkeypatch.setattr(install, "_write_changes", partial)
     with pytest.raises(OSError, match="Interrupted"):
-        install.setup(store, root, ["codex", "claude"])
+        install.setup(store, root, ["codex", "claude"], codex_scope="project")
     assert (root / ".claude/settings.json").is_file()
     assert not (root / ".codex/hooks.json").exists()
     monkeypatch.setattr(install, "_write_changes", write_changes)
-    install.setup(store, root, ["codex", "claude"])
+    install.setup(store, root, ["codex", "claude"], codex_scope="project")
     install.teardown(store, root)
     assert not (root / ".claude/settings.json").exists() and not (root / ".codex/hooks.json").exists()
 

@@ -229,6 +229,112 @@ def _prepare(path, tool, store, prior):
     return entry, raw, _serialize(document)
 
 
+def _contains_groups(events, expected):
+    return isinstance(events, dict) and all(
+        isinstance(events.get(event), list) and all(group in events[event] for group in groups)
+        for event, groups in expected.items()
+    )
+
+
+def _prepare_codex_user(store, home, *, remove=False):
+    path = home / "hooks.json"
+    if path.is_symlink() or path.parent.resolve() != path.parent:
+        raise ValueError(f"Codex user hook settings must be a regular profile file: {path}")
+    raw = _read(path)
+    document = _parse(raw)
+    expected = codex.generated_hooks(store, user_scope=True)["hooks"]
+    hooks = document.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        raise ValueError(f"Expected a hooks object in {path}")
+    changed = False
+    for event, groups in expected.items():
+        current = hooks.get(event, [])
+        if not isinstance(current, list):
+            raise ValueError(f"Expected a hook list for {event} in {path}")
+        owned = [group for group in current if _codex_user_group(group)]
+        if owned and owned != groups:
+            raise ValueError(f"A different skill-learning installation already owns user hooks in {path}")
+        if remove and owned:
+            for group in owned:
+                current.remove(group)
+            changed = True
+        elif not remove and not owned:
+            hooks[event] = current + groups
+            changed = True
+    return path, raw, _serialize(document) if changed else raw
+
+
+def uninstall_codex_user(store, targets):
+    bindings, _ = discover(targets)
+    homes = sorted({Path(row.sessions).parent for row in bindings if row.tool == "codex"})
+    with _lock(store):
+        changes = []
+        for home in homes:
+            connected = store.codex_user_roots(home / "sessions")
+            if connected:
+                raise ValueError("Disconnect or move these projects to project hooks first: " + ", ".join(connected))
+            changes.append(_prepare_codex_user(store, home, remove=True))
+        _write_changes(changes)
+    return {"updated_hook_files": [str(path) for path, before, after in changes if before != after]}
+
+
+def _codex_user_group(group):
+    callbacks = group.get("hooks") if isinstance(group, dict) else None
+    if not isinstance(callbacks, list):
+        return False
+    for callback in callbacks:
+        command = callback.get("command") if isinstance(callback, dict) else None
+        if isinstance(command, str) and COMMAND_MODULE in command and command.endswith(" hook --scope user"):
+            return True
+    return False
+
+
+def _installed_codex_user(store, home):
+    path = home / "hooks.json"
+    if not path.is_file() or path.is_symlink() or path.parent.resolve() != path.parent:
+        return False
+    document = _parse(path.read_bytes())
+    return _contains_groups(document.get("hooks"), codex.generated_hooks(store, user_scope=True)["hooks"])
+
+
+def connected_tools(store, root, project, *, codex_binding=None):
+    """Find installed connectors even when registration and evidence outlive teardown."""
+    bindings = store.bindings(project)
+    receipt_path = _receipt_path(store, root)
+    hooks = _receipt(receipt_path, root)["hooks"]
+    connected = set()
+    for tool in {row["tool"] for row in bindings if row["tool"] in ADAPTERS}:
+        if tool == "codex":
+            authorized = store.codex_user_profiles(root)
+            current = [codex_binding] if codex_binding is not None else bindings
+            if any((row["surface"], row["profile"]) in authorized and row["tool"] == "codex"
+                   and _installed_codex_user(store, Path(row["sessions"]).parent) for row in current):
+                connected.add(tool)
+                continue
+        paths = [_settings_path(root, tool)]
+        if tool == "claude":
+            paths.append(claude.hook_path(root))
+        for path in paths:
+            if path.is_symlink() or not path.is_file():
+                continue
+            document = _parse(path.read_bytes())
+            managed = hooks.get(tool)
+            generated = ADAPTERS[tool].generated_hooks(store)
+            expected = managed["entries"] if managed and path == paths[0] else generated.get("hooks")
+            if tool == "antigravity":
+                expected = managed["entries"] if managed else generated[antigravity.HOOK_GROUP]
+                current = document.get(antigravity.HOOK_GROUP)
+                matches = current == expected or antigravity.is_input_only_upgrade(current, expected)
+            else:
+                matches = _contains_groups(document.get("hooks"), expected)
+            if matches:
+                connected.add(tool)
+                break
+    if receipt_path.is_file() and not hooks and any(row["surface"] == antigravity.ACP_SURFACE for row in bindings):
+        connected.add("antigravity")
+    return connected
+
+
 def bind_surface(store, project, tool, surface, profile, sessions):
     store.bind(project, tool, surface, profile, sessions)
     if surface == antigravity.ACP_SURFACE:
@@ -250,15 +356,17 @@ def _write_changes(changes):
             atomic_write(path, outcome, mode=mode)
 
 
-def setup(store, root, targets=(), *, dry_run=False):
+def setup(store, root, targets=(), *, dry_run=False, codex_scope="user"):
     root = _project_root(store, root)
+    if codex_scope not in ("user", "project"):
+        raise ValueError("Invalid Codex hook scope")
     if dry_run:
-        return _setup(store, root, targets, dry_run=True)
+        return _setup(store, root, targets, dry_run=True, codex_scope=codex_scope)
     with _lock(store):
-        return _setup(store, root, targets, dry_run=False)
+        return _setup(store, root, targets, dry_run=False, codex_scope=codex_scope)
 
 
-def _setup(store, root, targets, *, dry_run):
+def _setup(store, root, targets, *, dry_run, codex_scope):
     bindings, skipped = discover(targets)
     if not bindings:
         raise ValueError("No supported client found. Start the client once or select --target explicitly.")
@@ -274,6 +382,8 @@ def _setup(store, root, targets, *, dry_run):
         if local.is_file() and _engine_hook(_parse(local.read_bytes())):
             raise ValueError("Remove the previous engine hook from Claude settings.local.json before setup")
     for tool in tools:
+        if tool == "codex" and codex_scope == "user":
+            continue
         path = _settings_path(root, tool)
         entry, original, outcome = _prepare(path, tool, store, receipt["hooks"].get(tool))
         receipt["hooks"][tool] = entry
@@ -292,6 +402,15 @@ def _setup(store, root, targets, *, dry_run):
             raise ValueError(f"Existing {binding.tool}/{profile} uses a different transcript root")
         resolved.append(Binding(binding.tool, binding.surface, profile, binding.sessions))
 
+    codex_profiles = [row for row in resolved if row.tool == "codex"]
+    user_files = []
+    if codex_scope == "user":
+        homes = sorted({Path(row.sessions).parent for row in codex_profiles})
+        for home in homes:
+            change = _prepare_codex_user(store, home)
+            changes.append(change)
+            user_files.append(str(change[0]))
+
     if not dry_run:
         store.register(project, root)
         for binding in resolved:
@@ -299,11 +418,21 @@ def _setup(store, root, targets, *, dry_run):
         # Record the exact entries before touching the project, so interruption is recoverable.
         atomic_write(receipt_path, _serialize(receipt), mode=0o600)
         _write_changes(changes)
+        if codex_profiles:
+            store.set_codex_user_scope(root, [(row.surface, row.profile) for row in codex_profiles],
+                                       enabled=codex_scope == "user")
 
+    connections = []
+    for binding in resolved:
+        mode = "project-hook"
+        if binding.surface == antigravity.ACP_SURFACE:
+            mode = "import-only"
+        elif binding.tool == "codex" and codex_scope == "user":
+            mode = "user-hook"
+        connections.append({"tool": binding.tool, "surface": binding.surface,
+                            "profile": binding.profile, "mode": mode})
     return {"project": project, "root": str(root), "dry_run": dry_run, "hook_files": files,
-            "connections": [{"tool": b.tool, "surface": b.surface, "profile": b.profile,
-                             "mode": "import-only" if b.surface == antigravity.ACP_SURFACE else "project-hook"}
-                            for b in resolved], "not_detected": skipped}
+            "codex_user_hook_files": user_files, "connections": connections, "not_detected": skipped}
 
 
 def teardown(store, root):
@@ -328,6 +457,7 @@ def teardown(store, root):
             elif before != after:
                 changes.append((path, raw, after))
         _write_changes(changes)
+        store.clear_codex_user_scope(root)
         receipt_path.unlink(missing_ok=True)
         return {"root": str(root), "updated_hook_files": [str(path) for path, _, _ in changes],
                 "state_retained": True}

@@ -243,7 +243,7 @@ def hook_path(root):
     return directory / "hooks.json"
 
 
-def generated_hooks(store):
+def generated_hooks(store, *, user_scope=False):
     if os.name == "nt":
         def quote(argument):
             return "'" + str(argument).replace("'", "''") + "'"
@@ -251,6 +251,8 @@ def generated_hooks(store):
     else:
         from shlex import quote
         command = f"{quote(sys.executable)} -m portable_skill_learning.cli --state {quote(str(store.directory))} hook"
+    if user_scope:
+        command += " --scope user"
     return {"description": "Portable skill learning project hooks", "hooks": {
         event: [{"hooks": [{"type":"command", "command":command, "timeout":5}]}] for event in EVENTS
     }}

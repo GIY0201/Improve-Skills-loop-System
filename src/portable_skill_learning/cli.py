@@ -8,12 +8,12 @@ import sys
 import time
 from pathlib import Path
 
-from . import guidance, install
+from . import daily, guidance, install, onboarding
 from .adapters import antigravity, claude, codex
 from .reflection import TICKET, ReflectionBook, annotate, launch_settlement
-from .replay import ReplayBook
-from .schedule import schedule_review
-from .store import Store
+from .replay import ReplayBook, run_review
+from .schedule import schedule_daily, schedule_review
+from .store import Store, identifier
 from .trials import TrialBook
 from .worker import process, settle_reflections
 
@@ -66,7 +66,7 @@ def _prompt_hint(book, event, project, prompt):
     return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": context}}
 
 
-def _hook(store, adapter):
+def _hook(store, adapter, *, codex_user=False):
     if os.environ.get(codex.EVALUATION):
         return {}
     try:
@@ -82,12 +82,17 @@ def _hook(store, adapter):
         binding = adapter.locate_binding(store, payload)
         if binding is None:
             return {}
+        project = binding["project"]
+        if codex_user and not store.codex_user_allowed(
+            project, payload["cwd"], binding["surface"], binding["profile"]
+        ):
+            return {}
         event = adapter.from_hook(payload, binding["surface"], binding["profile"], os.environ)
         if event is None:
             return {}
         event = annotate(event, payload.get("prompt" if event.kind == "input" else "tool_use_id"))
-        project = binding["project"]
-        result = store.ingest(event, same_project=project)
+        result = store.ingest(event, same_project=project, codex_user=codex_user,
+                              deduplicate=adapter is codex)
         if result == "stored" and event.kind == "input":
             _advance(store, project)
             return _prompt_hint(TrialBook(store), event, project, payload.get("prompt"))
@@ -141,7 +146,33 @@ def _parser():
     setup.add_argument("--project", type=Path, default=Path.cwd())
     setup.add_argument("--target", choices=install.TARGETS, action="append", default=[],
                        help="Connect a specific tool. Repeat for multiple tools. Default: detect installed clients.")
+    setup.add_argument("--codex-scope", choices=("user", "project"), default="user",
+                       help="Reuse Codex user hooks, or install the project-local compatibility hooks")
     setup.add_argument("--dry-run", action="store_true", help="Show the planned connections without writing")
+    cleanup = commands.add_parser("codex-user-uninstall", help="Remove unused skill-learning user hooks")
+    cleanup.add_argument("--target", choices=("codex", "traycer"), action="append", default=[])
+    startup = commands.add_parser("onboarding-install", help="Ask about skill learning in unconnected folders")
+    startup.add_argument("--target", choices=onboarding.TARGETS, action="append", default=[])
+    startup.add_argument("--dry-run", action="store_true")
+    startup.add_argument("--remove", action="store_true", help="Remove this engine's startup check")
+    exclusion = commands.add_parser("onboarding-exclude", help="Skip the connection question for this folder")
+    exclusion.add_argument("--project", type=Path, default=Path.cwd())
+    exclusion.add_argument("--include", action="store_true", help="Restore the question for this folder")
+    startup_hook = commands.add_parser("onboarding-hook")
+    startup_hook.add_argument("--tool", choices=onboarding.TOOLS, required=True)
+    for name, description in (
+        ("daily-review", "Check or run prepared reviews across connected projects"),
+        ("daily-install", "Register a shared daily Windows evaluation task"),
+    ):
+        action = commands.add_parser(name, help=description)
+        action.add_argument("--profile", default="traycer-ambient", help="Prefer this profile when a pack omits it")
+        action.add_argument("--queue", nargs=2, action="append", type=Path, default=[],
+                            metavar=("PROJECT", "DIRECTORY"), help="Use an existing queue for a project")
+        if name == "daily-review":
+            action.add_argument("--dry-run", action="store_true", help="Report readiness without running models")
+        else:
+            action.add_argument("--account", required=True, help="Interactive Windows account for the task")
+            action.add_argument("--at", default="05:00", help="Local time in HH:MM format")
     teardown = commands.add_parser("teardown", help="Remove hooks installed by setup and retain local evidence")
     teardown.add_argument("--project", type=Path, default=Path.cwd())
     register = commands.add_parser("register")
@@ -178,6 +209,7 @@ def _parser():
         read.add_argument("--"+field, required=True)
     hook = commands.add_parser("hook")
     hook.add_argument("--tool", choices=tuple(INTAKE), default="codex")
+    hook.add_argument("--scope", choices=("project", "user"), default="project", help=argparse.SUPPRESS)
     learn = commands.add_parser("learn", help="Read or stage a lesson in an issued reflection")
     learn.add_argument("ticket")
     mode = learn.add_mutually_exclusive_group(required=True)
@@ -211,11 +243,32 @@ def _parser():
 
 def _dispatch(args, store):
     if args.command == "hook":
-        return _hook(store, INTAKE[args.tool])
+        if args.scope == "user" and args.tool != "codex":
+            raise ValueError("User learning hooks are supported for Codex only")
+        return _hook(store, INTAKE[args.tool], codex_user=args.scope == "user")
+    if args.command == "onboarding-hook":
+        try:
+            raw = sys.stdin.buffer.read(65537)
+            return onboarding.hint(store, args.tool, json.loads(raw)) if len(raw) <= 65536 else {}
+        except (OSError, ValueError):
+            return {}
+    if args.command == "codex-user-uninstall":
+        return install.uninstall_codex_user(store, args.target)
+    if args.command == "onboarding-install":
+        return onboarding.configure(store, args.target, dry_run=args.dry_run, remove=args.remove)
+    if args.command == "onboarding-exclude":
+        return onboarding.set_exclusion(store, args.project, include=args.include)
+    if args.command == "daily-review":
+        return daily.run_daily(store, args.profile, args.queue, dry_run=args.dry_run)
+    if args.command == "daily-install":
+        if not identifier(args.profile):
+            raise ValueError("Invalid preferred profile")
+        daily.queues(store, args.queue)
+        return {"task": schedule_daily(store, args.account, args.at, args.profile, args.queue)}
     if args.command == "learn":
         return _learn(args, store)
     if args.command == "setup":
-        result = install.setup(store, args.project, args.target, dry_run=args.dry_run)
+        result = install.setup(store, args.project, args.target, dry_run=args.dry_run, codex_scope=args.codex_scope)
         return result | guidance.after_setup(store, result)
     if args.command == "teardown":
         return install.teardown(store, args.project)
@@ -256,18 +309,8 @@ def _dispatch(args, store):
     if args.command == "assess":
         return ReplayBook(store).assess(project, args.review, args.evidence)
     if args.command == "review":
-        result = ReplayBook(store).review(project,args.profile,args.skill,args.round,args.manifest,
-                                          budget=args.budget, tool=args.tool)
-        bindings = [row for row in store.bindings(project) if row["tool"] == args.tool and row["profile"] == args.profile]
-        if len(bindings) == 1:
-            missing = {item["reason"] for item in result["missing"]}
-            if not missing:
-                state, evidence = "passed", f"matched replay {result['id']}"
-            else:
-                state = "permission" if missing == {"authorization required"} else "insufficient"
-                evidence = f"review {result['id']}: " + ", ".join(sorted(missing))
-            store.set_capability(project, args.tool, bindings[0]["surface"], args.profile, "compare", state, evidence)
-        return result
+        return run_review(store, project, args.profile, args.skill, args.round, args.manifest,
+                          budget=args.budget, tool=args.tool)
     if args.command == "schedule":
         return {"task":schedule_review(store,project,args.project,args.profile,args.skill,args.round,
             args.manifest,args.account,args.due,args.budget)}
@@ -307,6 +350,8 @@ def main():
     if sys.stdout is not None:
         sys.stdout.reconfigure(encoding="utf-8")
         print(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False))
+    if args.command == "daily-review" and result["state"] == "error":
+        raise SystemExit(1)
     text = guidance.render(result) if args.command in ("setup", "doctor") else ""
     if text and sys.stderr is not None:
         sys.stderr.reconfigure(errors="replace")

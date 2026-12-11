@@ -82,7 +82,8 @@ def _review_lock(path):
 
 def _manifest(path):
     file = Path(path).resolve(strict=True)
-    data = file.read_bytes()
+    with file.open("rb") as handle:
+        data = handle.read(128 * 1024 + 1)
     if len(data) > 128 * 1024:
         raise ValueError("Review manifest is too large")
     doc = json.loads(data)
@@ -102,7 +103,7 @@ def _manifest(path):
         ids.add(case["id"])
         if SENSITIVE.search(case["prompt"]) or SENSITIVE.search(case["rubric"]):
             raise ValueError("Potential credential in evaluation case")
-    return file.parent, digest(data), doc
+    return file.parent, data, doc
 
 
 def _materials(root, declarations):
@@ -205,11 +206,15 @@ class ReplayBook:
                 db.execute("UPDATE review SET state=? WHERE id=?", (state, key))
             return self._report(key)
 
-    def review(self, project, profile, skill, round_id, manifest, *, tool="codex", runner=None, timeout=75, budget=8):
+    def review(self, project, profile, skill, round_id, manifest, *, tool="codex", runner=None,
+               timeout=75, budget=8, expected_manifest_sha=None):
         if (tool not in ("codex", "claude") or budget < 1
                 or not all(identifier(value) for value in (project, profile, skill, round_id))):
             raise ValueError("Invalid review identity or budget")
-        package, manifest_sha, doc = _manifest(manifest)
+        package, content, doc = _manifest(manifest)
+        manifest_sha = digest(content)
+        if expected_manifest_sha is not None and manifest_sha != expected_manifest_sha:
+            raise ValueError("Review manifest changed after it was selected")
         trial = self.trials.version(project,doc.get("trial"))
         if trial["skill"] != skill:
             raise ValueError("Trial version does not belong to the requested skill")
@@ -290,6 +295,21 @@ class ReplayBook:
                 db.execute("UPDATE review SET state=?,missing=? WHERE id=?",
                            ("partial" if missing else "extend",json_text(missing),key))
         return self._report(key)
+
+
+def run_review(store, project, profile, skill, round_id, manifest, *, tool, budget, **options):
+    result = ReplayBook(store).review(project, profile, skill, round_id, manifest,
+                                      budget=budget, tool=tool, **options)
+    bindings = [row for row in store.bindings(project) if row["tool"] == tool and row["profile"] == profile]
+    if len(bindings) == 1:
+        missing = {item["reason"] for item in result["missing"]}
+        if not missing:
+            state, evidence = "passed", f"matched replay {result['id']}"
+        else:
+            state = "permission" if missing == {"authorization required"} else "insufficient"
+            evidence = f"review {result['id']}: " + ", ".join(sorted(missing))
+        store.set_capability(project, tool, bindings[0]["surface"], profile, "compare", state, evidence)
+    return result
 
 
 def _eval_env(profile_directory):
