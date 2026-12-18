@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-CN" role="img" aria-labelledby="title desc" width="1040" height="450" viewBox="0 0 1040 450">
+  <title id="title">如何评估试用版</title>
+  <desc id="desc">用同一任务比较上一版和试用版，隐去版本信息后评分两次。是否采用建议由你决定。</desc>
+  <defs>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.1" fill="#cddbea"/></pattern>
+    <linearGradient id="paper" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#defbf4"/><stop offset="1" stop-color="#7ee3ce"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="1038" height="448" rx="24" fill="#f4f8fc" stroke="#cddbea"/>
+  <rect x="2" y="2" width="1036" height="446" rx="24" fill="url(#dots)" opacity=".50"/>
+  <g font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, Arial, sans-serif">
+    <g fill="none" stroke="#116e64" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M39 57a18 18 0 0 1 33-10l-1-10m1 10-10 1M75 55a18 18 0 0 1-33 10l1 10m-1-10 10-1"/>
+    </g>
+    <text x="94" y="68" font-size="36" fill="#111c31" font-weight="700" text-anchor="start">如何评估试用版</text>
+    <text x="997" y="64" font-size="20" fill="#116e64" font-weight="600" text-anchor="end">02  /  02</text>
+    <g fill="none" stroke="#557393" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M269 189h28q15 0 15-16v-14q0-16 16-16h46m-10-9 10 9-10 9m-52 19v47q0 16 16 16h46m-10-9 10 9-10 9"/>
+      <path d="M624 143h51q16 0 16 16v59q0 16-16 16h-51m67-45h42m-10-9 10 9-10 9"/>
+      <path d="M875 249v21q0 17-17 17H197q-16 0-16 16v9m-8-9 8 9 8-9m331-16v25m-8-9 8 9 8-9m316-16q16 0 16 16v9m-8-9 8 9 8-9"/>
+    </g>
+    <rect x="36" y="132" width="233" height="114" rx="18" fill="#fff" stroke="#bfcedf" stroke-width="2"/>
+    <path d="M141 151h17l8 8v21h-25Zm17 0v9h8m-19 6h13m-13 7h9" stroke="#315172" stroke-width="2.5" stroke-linejoin="round" fill="none"/>
+    <rect x="388" y="108" width="236" height="70" rx="14" fill="#e4eaff" stroke="#bac9ee"/>
+    <rect x="388" y="199" width="236" height="70" rx="14" fill="#c9f5eb" stroke="#84d6c6"/>
+    <rect x="747" y="128" width="257" height="121" rx="18" fill="#142742"/>
+    <text x="152" y="220" font-size="25" fill="#111c31" font-weight="700" text-anchor="middle">同一任务</text>
+    <text x="506" y="152" font-size="26" fill="#2d458b" font-weight="700" text-anchor="middle">上一版</text>
+    <text x="506" y="243" font-size="26" fill="#065b52" font-weight="700" text-anchor="middle">试用版</text>
+    <text x="875" y="181" font-size="24" fill="white" font-weight="700" text-anchor="middle">隐去版本信息评分</text>
+    <text x="875" y="219" font-size="21" fill="#a4f2df" font-weight="500" text-anchor="middle">按同一标准评两次</text>
+    <rect x="36" y="324" width="289" height="66" rx="15" fill="#fff" stroke="#c9d6e6" stroke-width="2"/>
+    <path transform="translate(63 346)" d="M0 11l8 8L24 2" fill="none" stroke="#08745d" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="201" y="366" font-size="26" fill="#08745d" font-weight="700" text-anchor="middle">保留</text>
+    <rect x="375" y="324" width="289" height="66" rx="15" fill="#fff" stroke="#c9d6e6" stroke-width="2"/>
+    <path transform="translate(402 346)" d="M0 11h24m-12-12v24" fill="none" stroke="#8a5400" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="540" y="366" font-size="26" fill="#8a5400" font-weight="700" text-anchor="middle">延长试用</text>
+    <rect x="715" y="324" width="289" height="66" rx="15" fill="#fff" stroke="#c9d6e6" stroke-width="2"/>
+    <path transform="translate(742 346)" d="M6 1 0 8l6 7M0 8h14a8 8 0 0 1 0 16h-3" fill="none" stroke="#a43f32" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="880" y="366" font-size="26" fill="#a43f32" font-weight="700" text-anchor="middle">回滚</text>
+    <text x="520" y="428" font-size="22" fill="#354e6a" font-weight="500" text-anchor="middle">系统给出建议，由你决定是否采纳。</text>
+  </g>
+</svg>

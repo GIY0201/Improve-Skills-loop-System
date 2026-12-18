@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="en" role="img" aria-labelledby="title desc" width="1040" height="375" viewBox="0 0 1040 375">
+  <title id="title">One project, one shared rule</title>
+  <desc id="desc">Claude Code learns where the source belongs. Codex can use the verified procedure on the next summary in the same project.</desc>
+  <defs>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.1" fill="#31455e"/></pattern>
+    <linearGradient id="paper" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#defbf4"/><stop offset="1" stop-color="#7ee3ce"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="1038" height="373" rx="24" fill="#111c31" stroke="#31455e"/>
+  <rect x="2" y="2" width="1036" height="371" rx="24" fill="url(#dots)" opacity=".50"/>
+  <g font-family="Arial, Helvetica, Arial, sans-serif">
+    <g fill="none" stroke="#74ead1" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M39 57a18 18 0 0 1 33-10l-1-10m1 10-10 1M75 55a18 18 0 0 1-33 10l1 10m-1-10 10-1"/>
+    </g>
+    <text x="94" y="68" font-size="36" fill="white" font-weight="700" text-anchor="start">One project, one shared rule</text>
+    <text x="997" y="64" font-size="20" fill="#74ead1" font-weight="600" text-anchor="end">01  /  02</text>
+    <rect x="36" y="108" width="330" height="226" rx="19" fill="#1f314b" stroke="#45617e" stroke-width="1.5"/>
+    <rect x="674" y="108" width="330" height="226" rx="19" fill="#fff"/>
+    <path d="M36 172H366" stroke="#415c78"/>
+    <path d="M674 172H1004" stroke="#dbe4ee"/>
+    <g stroke-width="2.6" stroke-linejoin="round" fill="none">
+      <path d="M62 130h28v19H75l-9 7v-7h-4Z" stroke="#ffbb84"/>
+      <path d="M701 127h16l8 8v19h-24ZM717 127v9h8m-19 5h13m-13 6h9" stroke="#117566"/>
+    </g>
+    <text x="106" y="150" font-size="25" fill="#fff" font-weight="700" text-anchor="start">Claude Code</text>
+    <text x="741" y="150" font-size="25" fill="#111c31" font-weight="700" text-anchor="start">Codex</text>
+    <text x="62" y="217" font-size="27" fill="#f3f7ff" font-weight="600" text-anchor="start">For every summary,</text>
+    <text x="62" y="258" font-size="27" fill="#99f2df" font-weight="600" text-anchor="start">put the source</text>
+    <text x="62" y="299" font-size="27" fill="#f3f7ff" font-weight="600" text-anchor="start">under the title.</text>
+    <text x="700" y="216" font-size="29" fill="#111c31" font-weight="700" text-anchor="start">Release notes</text>
+    <rect x="697" y="232" width="283" height="39" rx="8" fill="#d6f7ee"/>
+    <path d="M704 291h252m-252 18h183" stroke="#d6dfe9" stroke-width="8" stroke-linecap="round"/>
+    <text x="707" y="259" font-size="22" fill="#075b50" font-weight="600" text-anchor="start">Source · notes.md</text>
+    <g stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <path d="M368 223h50m-9-9 9 9-9 9m203-9h48m-9-9 9 9-9 9" stroke="#81edda"/>
+      <circle cx="520" cy="223" r="79" fill="#162a40" stroke="#2c5062" stroke-width="1.5"/>
+      <path d="M446 214a75 75 0 0 1 130-41l-1-16m1 16-16 1" stroke="#90aafa"/>
+      <path d="M594 232a75 75 0 0 1-130 41l1 16m-1-16 16-1" stroke="#74ead1"/>
+    </g>
+    <rect x="480" y="183" width="67" height="82" rx="10" fill="#536ca3" transform="rotate(-14 514 224)"/>
+    <rect x="489" y="181" width="67" height="82" rx="10" fill="url(#paper)"/>
+    <path d="M503 199h18m-18 14h38m-38 13h30m-30 13h17" stroke="#14655f" stroke-linecap="round" stroke-width="5"/>
+    <circle cx="551" cy="253" r="22" stroke="#162a40" stroke-width="4" fill="#74ead1"/>
+    <path d="m541 253 7 7 13-15" fill="none" stroke="#102740" stroke-linecap="round" stroke-linejoin="round" stroke-width="4"/>
+    <text x="520" y="127" font-size="22" fill="#c1d3ff" font-weight="700" text-anchor="middle">Check evidence</text>
+    <text x="520" y="334" font-size="23" fill="#8df1da" font-weight="700" text-anchor="middle">Share the trial</text>
+  </g>
+</svg>
