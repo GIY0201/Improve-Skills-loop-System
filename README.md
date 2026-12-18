@@ -133,7 +133,27 @@ skill-learning import-antigravity --project . --profile traycer-acp --transcript
 
 </details>
 
-## 시험판을 유지할지 판단하기
+## SkillOpt 방식으로 자동 평가하고 개선하기
+
+활성 시험판이 있으면 `optimize`가 과제 생성, 비교, 채점, 개선안 검증과 적용을 수행합니다. **기본값은 꺼짐**입니다. 아래 `MODEL_ID`를 로그인한 계정에서 사용할 정확한 모델 ID로 바꾸세요. 기본값은 Codex, `standalone`, `medium`입니다. Traycer에서는 `--profile traycer-ambient`, Claude Code에서는 `--tool claude`를 추가하세요.
+
+```text
+skill-learning optimize --project . --model MODEL_ID --dry-run
+skill-learning optimize --project . --model MODEL_ID --enable
+skill-learning daily-review --dry-run
+```
+
+`--enable`은 이 프로젝트의 설정만 저장합니다. OS 예약을 새로 만들지 않습니다. 아래 평가 예약 절차로 등록한 `daily-review`가 실행될 때마다 프로젝트별로 한 스킬을 처리합니다. 수동 평가 파일이 있는 스킬은 자동 대상에서 제외합니다. 저장된 설정으로 지금 실행하려면 `skill-learning optimize --project .`, 예약 최적화를 끄려면 `skill-learning optimize --project . --disable`을 사용하세요. 설정 없이 한 번만 실행할 때는 `--model MODEL_ID`를 지정하고 `--enable`을 생략하세요.
+
+1. **과제 생성** · 선택한 모델이 스킬 본문을 보고 가상의 자료와 문항이 있는 텍스트 과제 4개를 만듭니다. 두 주제에 각 2개입니다. 학습 요청과 일치하는 입력 및 중복 과제를 거릅니다.
+2. **비교와 채점** · 프로필의 직전판(첫 시험은 스킬 없음)과 시험판에 같은 과제를 줍니다. 같은 모델의 별도 세션 두 개가 버전 정보를 가린 답변을 순서를 바꿔 채점합니다. 아래 기준에 따라 해당 프로필에서 유지 또는 복구를 자동 적용합니다.
+3. **개선과 재검증** · 두 번 모두 시험판이 모든 문항을 통과하면 수정 없이 유지합니다. 판정이 불분명하고 놓친 항목이 있으면 문항별 점수를 바탕으로 절차와 확인 방법을 한 번 수정합니다. 새 과제 4개에서 시험판과 직전판을 상대로 각각 유지 기준을 통과해야 개선판을 채택합니다. 더 최근에 공유한 버전이 없으면 개선판도 프로젝트에서 공유합니다. 실패하거나 차이가 불분명하면 기존 시험판을 유지합니다.
+
+한 번에 최대 **33회**의 추가 모델 호출이 발생합니다. 첫 비교에서 결정하면 11회입니다. `--budget 5`처럼 한 번에 1~33회로 제한할 수 있습니다. 예산이 소진되면 `partial`로 남기고 다음 실행에서 이어갑니다. `error`는 자동 재시도를 멈춥니다. 원인을 해결한 뒤 같은 설정으로 직접 실행하세요. `extend`는 같은 회차에서 반복하지 않습니다. 재평가하려면 새 `--round` 값을 지정합니다.
+
+`skill-learning status --project .`에서 `optimization_config`와 최근 `optimizations`의 호출 수, 단계, 두 차례의 점수와 결정을 확인합니다. 스킬 본문, 합성 과제와 답변이 선택한 모델에 전달되며 평가 기록은 로컬 SQLite에 저장됩니다. 이 평가는 도구 없이 답할 수 있는 과제를 다룹니다. 실제 명령 실행이나 파일 변경의 성공을 보증하지 않습니다.
+
+## 직접 비교하고 시험판 유지 여부 결정하기
 
 ![같은 과제로 직전판과 시험판을 비교합니다. 어떤 버전의 결과인지 가리고 두 번 채점하면 엔진이 다음 조치를 제안합니다.](https://raw.githubusercontent.com/GIY0201/Improve-Skills-loop-System/main/docs/images/review.ko.svg)
 
@@ -215,6 +235,14 @@ skill-learning rollback --project . --profile standalone --skill summary-source
 </details>
 
 ## 평가 예약
+
+예약 작업은 준비된 수동 과제를 우선 비교하고, 자동 모드를 켠 프로젝트에서는 과제 생성과 채점도 수행합니다. `daily-review`의 `complete`는 프로젝트 확인이 끝났다는 뜻입니다. 실제 비교 시도 수는 `attempted_reviews`, 대기 중인 프로젝트 수는 `waiting_projects`에 표시됩니다.
+
+`skill-learning daily-review --dry-run`으로 모델을 호출하지 않고 각 프로젝트를 확인하세요.
+
+- `no-active-trial`이면 `skill-learning status --project .`의 `active`와 `reflections`를 확인하세요. 새로 폐기된 초안은 `reason`에 원인을 남깁니다. `evidence-not-verified`는 인용문을 사용자 교정이나 성공한 검사 기록에서 확인하지 못했다는 뜻입니다.
+- `no-manifest`이면 `trial_targets`에서 사용할 도구와 프로필을 고릅니다. 해당 `trial`을 평가용 JSON에 넣고 `manifest` 경로에 저장하세요. 스킬을 만들 때 근거로 쓴 이전 턴의 요청도 평가 과제에서 제외하세요.
+- `invalid-manifest`이면 파일명과 JSON 형식을 확인하세요. `ready`는 비교 대상을 찾았다는 뜻입니다. 실제 실행에서 자료 해시와 도구 인증 등을 확인합니다.
 
 <details>
 <summary>여러 프로젝트를 매일 확인하기</summary>
@@ -338,9 +366,18 @@ launchctl print "gui/$(id -u)/com.example.skill-review"
 
 ## 업데이트와 제거
 
+**GitHub 정식 릴리스 자동 업데이트는 선택 사항입니다.** 0.1.8 이상을 설치한 뒤 한 번 켜면, 연결한 프로젝트에 요청을 보내거나 `daily-review`를 실행할 때 백그라운드에서 24시간에 한 번 확인합니다. 프로그램을 사용하지 않는 동안에는 실행되지 않습니다. 0.1.7 이하를 일반 `uv tool install`로 설치했다면 먼저 아래 첫 줄로 한 번 업그레이드하세요.
+
 ```text
 uv tool upgrade improve-skills-loop-system
+skill-learning update --enable
 ```
+
+`skill-learning update --status`로 설정과 마지막 결과를 보고, `--check`로 최신 버전만 조회하고, `--now`로 한 번만 설치합니다. `--disable`로 끌 수 있습니다. 제거할 때도 먼저 꺼 주세요. 설정은 사용자별 `~/.portable-skill-learning/updates`에 저장하며 `--state`와 독립적입니다.
+
+버전을 고정하지 않은 기본 uv 설치만 지원합니다. Git·로컬·버전 고정 설치를 정식판으로 전환하려면 0.1.8 공개 후 `uv tool install --force --reinstall improve-skills-loop-system`을 한 번 실행한 뒤 자동 업데이트를 켭니다. 고정을 유지하려면 이 명령을 실행하지 마세요.
+
+GitHub 최신 정식판의 태그가 더 높고 GitHub와 PyPI의 설치 파일 및 SHA-256이 일치할 때만 설치합니다. 이전 버전 파일도 먼저 검증합니다. 조회나 검증에 실패하면 현재 버전을 유지하고, 설치 또는 실행 검사에 실패하면 이전 버전 복구를 시도합니다. 프로젝트 자료·학습한 스킬·훅은 업데이트 대상에서 제외합니다. [배포 담당자 안내](https://github.com/GIY0201/Improve-Skills-loop-System/blob/main/docs/releasing.md)
 
 기존 프로젝트에서 사용자 훅으로 전환하려면 같은 `--target` 옵션으로 `skill-learning setup`을 다시 실행합니다. 사용자 훅을 승인할 때까지 프로젝트 훅을 쓸 수 있습니다. 두 훅이 같은 Codex 이벤트를 받아도 한 번만 처리합니다. 학습 근거와 평가 예약은 그대로 유지됩니다.
 

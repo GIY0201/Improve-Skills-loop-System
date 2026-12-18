@@ -125,7 +125,7 @@ def settle_reflections(store, project=None, *, ticket=None, limit=8, inline=Fals
     for row in reflection.pending(project, ticket=ticket, limit=limit):
         name = row["ticket"]
         if row["expires"] <= int(time.time()):
-            reflection.finish(name)
+            reflection.finish(name, reason="expired")
             continue
         events = store.observed_turn(row)
         if not any(event.kind == "stop" and event.active for event in events):
@@ -141,31 +141,33 @@ def settle_reflections(store, project=None, *, ticket=None, limit=8, inline=Fals
         binding = next((item for item in store.bindings(row["project"])
                         if all(item[key] == row[key] for key in ("tool", "surface", "profile"))), None)
         if binding is None:
-            reflection.finish(name)
+            reflection.finish(name, reason="missing-binding")
             continue
         record, root = _inspect(store, row, binding, events=events, after_reflection=True)
         if record.state == "observed":
             continue
         if record.state != "confirmed" or root != Path(row["root"]):
-            reflection.finish(name)
+            reflection.finish(name, reason="turn-or-root-excluded")
             continue
         draft = json.loads(row["draft"])
         source = record.input_id if supports_evidence(record, draft) else None
+        source_turn = None
         if source is None:
             for earlier in reflection.earlier(row):
                 previous, previous_root = _inspect(store, earlier, binding)
                 if previous.state == "confirmed" and previous_root == root and supports_evidence(previous, draft):
                     source = previous.input_id
+                    source_turn = earlier["turn"]
                     break
         if source is None:
-            reflection.finish(name)
+            reflection.finish(name, reason="evidence-not-verified")
             continue
         artifact_hash = digest(json_text([source, draft["basis"], draft["evidence_hash"]]).encode())
         _confirm(store, row, record)
         try:
-            version = trials.propose(row, draft | {"artifact_hash": artifact_hash})
+            version = trials.propose(row, draft | {"artifact_hash": artifact_hash}, source_turn=source_turn)
         except ValueError:
-            reflection.finish(name)
+            reflection.finish(name, reason="proposal-rejected")
             continue
         reflection.finish(name, version)
         proposals.append(version)

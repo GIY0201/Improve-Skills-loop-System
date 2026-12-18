@@ -132,7 +132,23 @@ skill-learning import-antigravity --project . --profile traycer-acp --transcript
 
 </details>
 
-## 試用版を採用するか判断する
+## SkillOpt 方式で自動評価と改善を行う
+
+初期設定では無効です。`MODEL_ID` をログイン中のアカウントで使える正確なモデル ID に置き換えます。既定は Codex、`standalone`、`medium` です。Traycer では `--profile traycer-ambient`、Claude Code では `--tool claude` を追加します。
+
+```text
+skill-learning optimize --project . --model MODEL_ID --dry-run
+skill-learning optimize --project . --model MODEL_ID --enable
+skill-learning daily-review --dry-run
+```
+
+`--enable` はプロジェクトの設定だけを保存します。下記の手順で OS に `daily-review` を登録してください。毎回プロジェクトごとに1件を処理します。手動の評価ファイルがあるスキルは手動評価を優先し、自動改善から除外します。保存した設定で今すぐ実行するには `skill-learning optimize --project .` を使います。`--disable` を付けると予約時の自動改善を停止します。単発実行には `--enable` を省き `--model MODEL_ID` を指定します。
+
+選択したモデルにスキル本文を渡し、架空の資料を使うテキスト課題を2テーマ各2件生成します。試用版とそのプロファイルの直前の版（初回はスキルなし）を比較し、版を隠して順序を入れ替え、別々のセッションで2回採点します。明確な結果なら採用または復元します。判定が分かれ、試用版に未達の項目がある場合だけ設問別の得点から手順と確認方法を一度修正します。新しい4課題で両方の版を上回った改善版だけを採用し、新しい訂正がなければ共有します。差が不明確なら試用版を維持します。
+
+追加呼び出しは初回で決まれば11回、最大33回です。`--budget` で1回の実行を1～33回に制限できます。`partial` は自動再開し、`error` は原因を解消して手動で再試行します。`extend` の再評価には新しい `--round` を指定します。`skill-learning status --project .` の `optimization_config` と `optimizations` で結果を確認できます。課題・回答・得点はローカル SQLite に保存されます。実際のコマンド実行やファイル変更の成功は確認できません。
+
+## 試用版の採用を手動で判断する
 
 ![同じ課題で前の版と試用版を比較し、どちらの結果かを伏せて2回採点します。提案に従うかは利用者が決めます。](docs/images/review.ja.svg)
 
@@ -214,6 +230,14 @@ skill-learning rollback --project . --profile standalone --skill summary-source
 </details>
 
 ## 評価のスケジュール
+
+予約タスクは手動で用意した課題を優先し、自動改善が有効なプロジェクトでは課題の作成と採点も行います。`daily-review` の `complete` はプロジェクトの確認が終わったことを示します。比較を試みた件数は `attempted_reviews`、待機中のプロジェクト数は `waiting_projects` で確認できます。
+
+`skill-learning daily-review --dry-run` でモデルを呼び出さずに各プロジェクトを確認できます。
+
+- `no-active-trial` の場合は `skill-learning status --project .` の `active` と `reflections` を確認します。新しく破棄された草案には `reason` が付きます。`evidence-not-verified` はユーザーの訂正や成功した検査の記録から引用を確認できなかったことを示します。
+- `no-manifest` の場合は `trial_targets` からツールとプロファイルを選び、対応する `trial` を評価用 JSON に入れて `manifest` のパスに保存します。スキルの根拠に使った過去のターンの依頼も評価課題から除外します。
+- `invalid-manifest` の場合はファイル名と JSON 形式を確認します。`ready` は比較対象が見つかった状態です。資料のハッシュとツールの認証は実行時に確認します。
 
 <details>
 <summary>接続した全プロジェクトを毎日確認する</summary>
@@ -337,9 +361,18 @@ launchctl print "gui/$(id -u)/com.example.skill-review"
 
 ## 更新と削除
 
+**GitHub 正式版の自動更新は任意です。** 0.1.8 以降で有効にすると、接続済みプロジェクトでの入力時または `daily-review` 実行時に、24時間に1回バックグラウンドで確認します。未使用時には実行しません。通常の uv インストールで 0.1.7 以前を利用中の場合、先に1行目を一度実行します。
+
 ```text
 uv tool upgrade improve-skills-loop-system
+skill-learning update --enable
 ```
+
+`skill-learning update --status` で設定と前回の結果を確認します。`--check` は照会のみ、`--now` は今回のみ更新、`--disable` は自動更新を停止します。アンインストール前にも停止してください。設定は `--state` とは独立したユーザー別の `~/.portable-skill-learning/updates` に保存します。
+
+対象はバージョンを固定していない標準の uv ツールです。Git・ローカル・固定版から正式版に切り替える場合は 0.1.8 公開後に `uv tool install --force --reinstall improve-skills-loop-system` を一度実行し、自動更新を有効にしてください。固定を維持する場合は実行しないでください。
+
+新しい GitHub 正式版があり、GitHub・PyPI・ダウンロードした wheel の SHA-256 が一致する場合のみ更新します。旧版も事前に検証し、照会や検証に失敗すれば現状を維持します。インストールや起動確認に失敗した場合は旧版への復元を試みます。プロジェクトの資料・学習したスキル・フックは変更しません。[リリース手順](https://github.com/GIY0201/Improve-Skills-loop-System/blob/main/docs/releasing.md)
 
 ユーザーフックへ移行する場合は、以前と同じ `--target` で `skill-learning setup` を再実行します。承認するまではプロジェクトのフックを使えます。両方が同じ Codex イベントを受け取っても処理は1回です。学習の根拠と評価の予約は維持されます。
 

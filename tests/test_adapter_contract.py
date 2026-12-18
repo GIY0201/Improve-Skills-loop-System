@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from portable_skill_learning import store as store_module
+from portable_skill_learning import daily, install, replay, store as store_module
 from portable_skill_learning.adapters.codex import from_hook, locate_binding, read_turn
 from portable_skill_learning.reflection import ReflectionBook, annotate
 from portable_skill_learning.store import Event, Store, configured_path, digest
@@ -14,7 +14,7 @@ PROMPT = "Fix the document after review."
 
 
 def rollout(tmp_path, *, text=PROMPT, final=True, child=False, a2a=False, runtime="cli",
-            sessions=None, extra_roots=(), command_cwd=None):
+            sessions=None, extra_roots=(), command_cwd=None, command="python -m pytest"):
     sessions = sessions if sessions is not None else tmp_path / "sessions"
     sessions.mkdir(parents=True)
     root = tmp_path / "project"
@@ -48,7 +48,7 @@ def rollout(tmp_path, *, text=PROMPT, final=True, child=False, a2a=False, runtim
         items.append({"type": "event_msg", "payload": {
             "type": "item_completed", "turn_id": "turn", "thread_id": "session",
             "item": {"type": "CommandExecution", "cwd": command_cwd.as_uri(), "exit_code": 0,
-                     "status": "completed", "command": "python -m pytest", "aggregatedOutput": "Three checks passed"}}})
+                     "status": "completed", "command": command, "aggregated_output": "Three checks passed"}}})
     if final:
         items.append({"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn","root_turn_id":"turn"}})
     path.write_text("".join(json.dumps(row) + "\n" for row in items), encoding="utf-8")
@@ -81,6 +81,59 @@ def test_stop_is_not_final_completion(tmp_path):
     _, sessions, path = rollout(tmp_path, final=False)
     result = read_turn(path, sessions, "session", "turn", "standalone", digest(PROMPT.encode()))
     assert result.state == "observed"
+
+
+def test_codex_argv_fix_reaches_daily_comparison(tmp_path, monkeypatch):
+    home = tmp_path / "codex"
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.delenv("PORTABLE_SKILL_EVALUATION", raising=False)
+    prompt = "Next time, verify the document after fixing it."
+    root, _, transcript = rollout(tmp_path, text=prompt, sessions=home / "sessions",
+                                  command_cwd=tmp_path / "project",
+                                  command=["/bin/zsh", "-lc", "python -m pytest"])
+    store = Store(tmp_path / "state")
+    project = install.setup(store, root, ["codex"], codex_scope="project")["project"]
+
+    def event(kind, **fields):
+        return Event(str(root), "codex", "standalone", "standalone", "session", "turn", kind,
+                     transcript=str(transcript), **fields)
+
+    store.ingest(annotate(event("input", prompt_hash=digest(prompt.encode())), prompt))
+    stop = event("stop")
+    store.ingest(stop)
+    book = ReflectionBook(store)
+    assert book.request(project, stop)
+    book.stage(book.ticket_for(project, stop), root, {
+        "skill": "brief", "base": None, "triggers": ["document"], "procedure": "Verify each fact.",
+        "verification": "Check sources.", "basis": "verified-fix", "evidence": "Three checks passed"})
+    store.ingest(event("stop", active=True))
+    trial, = settle_reflections(store, project)
+    assert book.status(project)[0]["state"] == "saved"
+
+    monkeypatch.setattr(daily.shutil, "which", lambda _: "codex")
+    waiting, = daily.run_daily(store, "standalone", [], dry_run=True)["projects"]
+    assert waiting["reason"] == "no-manifest"
+    queue = Path(waiting["queue"])
+    assert waiting["trial_targets"] == [{"skill": "brief", "trial": trial, "tool": "codex",
+                                         "profile": "standalone", "manifest": str(queue / "brief.json")}]
+    queue.mkdir(parents=True)
+    (queue / "brief.json").write_text(json.dumps({
+        "trial": trial, "model": "fixture", "effort": "low",
+        "cases": [{"id": "one", "prompt": "Summarize a new document", "rubric": "Facts", "materials": {}}]
+    }), encoding="utf-8")
+    calls = []
+
+    def runner(request):
+        calls.append(request.version)
+        return {"status": "completed", "text": "Output", "model": request.model, "effort": request.effort,
+                "tools": [], "hooks_disabled": True, "evaluation_marker": True, "runtime_id": f"run-{len(calls)}"}
+
+    monkeypatch.setattr(replay, "run_codex", runner)
+    report = daily.run_daily(store, "standalone", [], dry_run=False)
+    assert report["attempted_reviews"] == 1 and report["waiting_projects"] == 0
+    result, = report["projects"]
+    assert calls == [None, trial]
+    assert result["completed"] == 2 and not result["missing"]
 
 
 def test_child_and_a2a_never_become_user_corrections(tmp_path):

@@ -7,8 +7,9 @@ import pytest
 
 from portable_skill_learning import cli
 from portable_skill_learning.adapters import claude, codex
-from portable_skill_learning.reflection import ReflectionBook
-from portable_skill_learning.store import Store
+from portable_skill_learning.reflection import ReflectionBook, supports_evidence
+from portable_skill_learning.replay import ReplayBook
+from portable_skill_learning.store import Store, digest
 from portable_skill_learning.trials import TrialBook
 from portable_skill_learning.worker import settle_reflections
 
@@ -42,21 +43,23 @@ def _hook(store, monkeypatch, adapter, payload):
     return cli._hook(store, adapter)
 
 
-def _claude(scope, monkeypatch, event, **fields):
+def _claude(scope, monkeypatch, event, *, turn="turn", **fields):
     store, root, transcript = scope
-    return _hook(store, monkeypatch, claude, dict(cwd=str(root), session_id="session", prompt_id="turn",
+    return _hook(store, monkeypatch, claude, dict(cwd=str(root), session_id="session", prompt_id=turn,
                  hook_event_name=event, transcript_path=str(transcript), **fields))
 
 
-def _transcript(scope, *, answer="understood", stopped=True, prompt=CORRECTION, tools=()):
+def _transcript(scope, *, answer="understood", stopped=True, prompt=CORRECTION, tools=(), turn="turn", append=False):
     _, root, file = scope
     common = {"cwd": str(root), "sessionId": "session", "isSidechain": False}
-    rows = [dict(common, type="user", promptSource="sdk", promptId="turn", uuid="input",
+    rows = [dict(common, type="user", promptSource="sdk", promptId=turn, uuid=f"input-{turn}",
                  message={"role": "user", "content": prompt}),
             *[dict(common, **row) for row in tools],
             dict(common, type="assistant", message={"stop_reason": "end_turn", "content": answer}),
             dict(common, type="system", subtype="stop_hook_summary", preventedContinuation=not stopped)]
-    file.write_bytes("".join(json.dumps(row) + "\n" for row in rows).encode())
+    with file.open("a" if append else "w", encoding="utf-8") as stream:
+        for row in rows:
+            stream.write(json.dumps(row) + "\n")
 
 
 def _draft(evidence=CORRECTION):
@@ -121,8 +124,44 @@ def test_invalid_or_unverified_proposal_is_discarded(scope, monkeypatch, tmp_pat
         book.stage(ticket, root, _draft())
     _claude(scope, monkeypatch, "Stop", last_assistant_message="understood", stop_hook_active=True)
     assert not settle_reflections(store, "p")
-    assert ReflectionBook(store).status("p")[0]["state"] == "discarded"
+    status, = book.status("p")
+    assert (status["state"], status["reason"]) == ("discarded", "evidence-not-verified")
+    with store.connection() as db:
+        assert db.execute("SELECT draft FROM reflection").fetchone()[0] is None
     assert not TrialBook(store).active("p")
+
+
+def test_legacy_discard_does_not_invent_a_reason(scope, monkeypatch):
+    store, root, _ = scope
+    ticket = _ticket(scope, monkeypatch)
+    book = ReflectionBook(store)
+    book.stage(ticket, root, _draft())
+    with store.connection(write=True) as db:
+        db.execute("DROP TABLE reflection_discard")
+        db.execute("UPDATE reflection SET state='discarded',draft=NULL")
+    assert book.status("p")[0]["reason"] is None
+
+
+@pytest.mark.parametrize("command,code,accepted", [
+    ("python -m pytest", 0, True),
+    (["python", "-m", "pytest"], 0, True),
+    (["python", "-m", "pytest"], 1, False),
+    (["python", "-m", "pytest"], False, False),
+    (["python", "-m", "portable_skill_learning.cli", "learn"], 0, False),
+    (["/bin/zsh", "-lc", "skill-learning work --project ."], 0, False),
+    (["echo", "PORTABLE_SKILL_DRAFT"], 0, False),
+    ([], 0, False),
+    (["", "pytest"], 0, False),
+    (["python", None], 0, False),
+    (None, 0, False),
+])
+def test_verified_fix_checks_the_whole_native_command(command, code, accepted):
+    output = "Three checks passed"
+    draft = {"basis": "verified-fix", "evidence_hash": digest(output.encode()), "evidence_length": len(output)}
+    item = {"type": "CommandExecution", "command": command, "status": "completed",
+            "exitCode": code, "aggregatedOutput": output}
+    record = codex.NativeTurn("confirmed", "test", reads=(item,))
+    assert supports_evidence(record, draft) is accepted
 
 
 def test_three_ordinary_inputs_trigger_review_without_reserved_words(scope, monkeypatch):
@@ -141,6 +180,32 @@ def test_three_ordinary_inputs_trigger_review_without_reserved_words(scope, monk
     assert ReflectionBook(store).status("p")[0]["state"] == "no-proposal"
     assert event("UserPromptSubmit", "child", prompt="Agent message from test (agent abcd)") == {}
     assert event("Stop", "child", last_assistant_message="temporary reply") == {}
+
+
+def test_earlier_correction_and_current_turn_are_both_excluded_from_holdout(scope, monkeypatch, tmp_path):
+    store, root, _ = scope
+    earlier = "Put one source below each heading."
+    _claude(scope, monkeypatch, "UserPromptSubmit", prompt=earlier)
+    _claude(scope, monkeypatch, "Stop", last_assistant_message="understood")
+    _transcript(scope, prompt=earlier)
+
+    prompt = "Always apply that rule to the brief."
+    _claude(scope, monkeypatch, "UserPromptSubmit", turn="later", prompt=prompt)
+    result = _claude(scope, monkeypatch, "Stop", turn="later", last_assistant_message="checking")
+    ticket = re.search(r"\blearn ([a-f0-9]{32})\b", result["reason"])[1]
+    ReflectionBook(store).stage(ticket, root, _draft(earlier))
+    _claude(scope, monkeypatch, "Stop", turn="later", last_assistant_message="final", stop_hook_active=True)
+    _transcript(scope, prompt=prompt, answer="final", turn="later", append=True)
+    trial, = settle_reflections(store, "p")
+    manifest = tmp_path / "review.json"
+    manifest.write_text(json.dumps({"trial": trial, "model": "fixture", "effort": "low", "cases": [
+        {"id": f"case-{i}", "prompt": text, "rubric": "Check sources", "materials": {}}
+        for i, text in enumerate((earlier, prompt))
+    ]}), encoding="utf-8")
+    result = ReplayBook(store).review("p", "reader", "source-summary", "round", manifest,
+                                     runner=lambda _: pytest.fail("Training input reached the model"))
+    assert len(result["missing"]) == 4
+    assert {item["reason"] for item in result["missing"]} == {"fixture overlaps with correction evidence"}
 
 
 @pytest.mark.parametrize("check_failed", [False, True])

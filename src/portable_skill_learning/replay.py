@@ -58,6 +58,24 @@ class ReplayInput:
     effort: str
     timeout: float
     evaluation: bool = True
+    instructions: str = ""
+
+
+def _instructions(request):
+    instruction = request.instructions or "Write the requested document."
+    if request.skill_text:
+        instruction += "\n\nApply this fixed procedure:\n" + request.skill_text
+    return "Use only the supplied materials. Call no tools. " + instruction
+
+
+def training_inputs(db, project):
+    # A later reflection may have cited a correction from an earlier turn.
+    rows = db.execute("""WITH training(tool,session,turn) AS (
+        SELECT tool,session,turn FROM lesson WHERE project=?
+        UNION SELECT tool,session,source_turn FROM lesson_source WHERE project=?
+    ) SELECT payload FROM observation JOIN training USING(tool,session,turn)
+      WHERE project=? AND kind='input'""", (project, project, project))
+    return {json.loads(row["payload"])["prompt_hash"] for row in rows}
 
 
 @contextmanager
@@ -89,7 +107,9 @@ def _manifest(path):
     doc = json.loads(data)
     cases = doc.get("cases") if isinstance(doc, dict) else None
     effort = doc.get("effort") if isinstance(doc, dict) else None
-    if (not isinstance(doc, dict) or not identifier(doc.get("model")) or not isinstance(effort, str)
+    if not isinstance(doc, dict) or not identifier(doc.get("trial")):
+        raise ValueError("Specify a trial version in the review manifest")
+    if (not identifier(doc.get("model")) or not isinstance(effort, str)
             or effort not in EFFORTS
             or not isinstance(cases,list) or not 1 <= len(cases) <= 4):
         raise ValueError("Specify model, effort and one to four holdout cases")
@@ -207,7 +227,7 @@ class ReplayBook:
             return self._report(key)
 
     def review(self, project, profile, skill, round_id, manifest, *, tool="codex", runner=None,
-               timeout=75, budget=8, expected_manifest_sha=None):
+               timeout=75, budget=8, expected_manifest_sha=None, comparison=None):
         if (tool not in ("codex", "claude") or budget < 1
                 or not all(identifier(value) for value in (project, profile, skill, round_id))):
             raise ValueError("Invalid review identity or budget")
@@ -215,10 +235,16 @@ class ReplayBook:
         manifest_sha = digest(content)
         if expected_manifest_sha is not None and manifest_sha != expected_manifest_sha:
             raise ValueError("Review manifest changed after it was selected")
-        trial = self.trials.version(project,doc.get("trial"))
-        if trial["skill"] != skill:
-            raise ValueError("Trial version does not belong to the requested skill")
-        baseline = self.trials.version(project,trial["parent"]) if trial["parent"] else None
+        if comparison is None:
+            trial = self.trials.version(project, doc["trial"])
+            baseline = self.trials.version(project, trial["parent"]) if trial["parent"] else None
+        else:
+            # An optimizer edit has no active or shared version until it passes validation.
+            baseline, trial = comparison
+        if trial["id"] != doc["trial"] or any(
+                v["project"] != project or v["skill"] != skill for v in (trial, baseline) if v):
+            raise ValueError("Comparison version does not belong to the requested project and skill")
+        self.store.ensure_learning_schema()
         homes = {Path(item["sessions"]).parent for item in self.store.bindings(project)
                  if item["tool"] == tool and item["profile"] == profile}
         profile_directory = next(iter(homes)) if len(homes) == 1 else None
@@ -248,11 +274,7 @@ class ReplayBook:
                     raise ValueError("The original manifest and profile are fixed for this review")
                 done = {tuple(row) for row in db.execute(
                     "SELECT case_id,side FROM replay_result WHERE review=?",(key,))}
-                draft = db.execute("SELECT payload FROM observation WHERE project=? AND kind='input' "
-                                   "AND EXISTS(SELECT 1 FROM lesson WHERE lesson.project=observation.project "
-                                   "AND lesson.tool=observation.tool AND lesson.session=observation.session "
-                                   "AND lesson.turn=observation.turn)",(project,))
-                training_inputs = {json.loads(row["payload"])["prompt_hash"] for row in draft}
+                training = training_inputs(db, project)
             if len(done) == 2 * len(doc["cases"]) and bound["state"] != "partial":
                 return self._report(key)
             missing = []
@@ -266,7 +288,7 @@ class ReplayBook:
                             raise ReplayError("comparison profile has multiple homes" if homes else "authorization required")
                         if budget <= 0:
                             raise ReplayError("comparison budget exhausted")
-                        if (digest(case["prompt"].encode()) in training_inputs
+                        if (digest(case["prompt"].encode()) in training
                                 or trial["artifact_hash"] in case["materials"].values()
                                 or (baseline and baseline["artifact_hash"] in case["materials"].values())):
                             raise ReplayError("fixture overlaps with correction evidence")
@@ -333,9 +355,7 @@ def run_claude(request):
            if not key.startswith(("TRAYCER_", "CLAUDE_", "ANTHROPIC_", "CODEX_", "OPENAI_", "PORTABLE_SKILL_"))}
     env["CLAUDE_CONFIG_DIR"] = str(request.profile_directory)
     env[EVALUATION] = "1"
-    instructions = "Use only the supplied materials. Call no tools. Write the requested document."
-    if request.skill_text:
-        instructions += "\n\nApply this fixed procedure:\n" + request.skill_text
+    instructions = _instructions(request)
     command = [executable, "-p", "--output-format", "stream-json", "--verbose",
                "--setting-sources", "project", "--settings", '{"disableAllHooks":true}',
                "--tools", "", "--strict-mcp-config", "--no-session-persistence",
@@ -434,8 +454,7 @@ def run_codex(request):
         account = rpc(2,"account/read",{"refreshToken":False}).get("account")
         if not account or account.get("type") != "chatgpt":
             raise ReplayError("authorization required")
-        instruction = ("Use only the user's supplied materials. Do not invoke tools. Write the requested document."
-                       + ("\n\nApply this fixed procedure:\n"+request.skill_text if request.skill_text else ""))
+        instruction = _instructions(request)
         started = rpc(3,"thread/start",{"cwd":str(request.cwd),"model":request.model,
             "config":{"model_reasoning_effort":request.effort},"approvalPolicy":"never",
             "sandbox":"read-only","environments":[],"ephemeral":True,"developerInstructions":instruction})

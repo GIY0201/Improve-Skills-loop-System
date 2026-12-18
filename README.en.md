@@ -132,7 +132,23 @@ skill-learning import-antigravity --project . --profile traycer-acp --transcript
 
 </details>
 
-## Decide whether to keep a trial
+## Automatic SkillOpt-style evaluation and improvement
+
+This mode is off by default. Replace `MODEL_ID` with an exact model ID for the signed-in account. Defaults are Codex, `standalone` and `medium`. Add `--profile traycer-ambient` for Traycer or `--tool claude` for Claude Code.
+
+```text
+skill-learning optimize --project . --model MODEL_ID --dry-run
+skill-learning optimize --project . --model MODEL_ID --enable
+skill-learning daily-review --dry-run
+```
+
+`--enable` saves project settings without making model calls or registering an OS task. Schedule `daily-review` as described below. It selects one skill per project, giving manual packs priority and reserving their skills for manual evaluation. Use `skill-learning optimize --project .` to run now with saved settings, or add `--disable` to stop scheduled optimization. For a one-off run specify `--model MODEL_ID` without `--enable`.
+
+The selected model receives the skill text and creates four synthetic, text-only cases across two topics. Separate sessions compare the profile's previous version (or no skill) with the trial and grade both sides twice, hiding version labels and reversing order. Clear results automatically keep or roll back that profile's trial. With an inconclusive result and at least one missed check, the editor can revise the procedure and verification once using question scores. The revision must beat both versions on four fresh cases before adoption. It becomes the project's shared version unless superseded by a newer correction. An inconclusive revision leaves the original trial in place.
+
+Expect 11 additional calls for an early decision and up to 33 for the full cycle. Set `--budget` from 1 to 33 per invocation. A `partial` run resumes automatically. Retry an `error` manually after fixing the cause. Use a new `--round` to revisit an `extend` result. Inspect `optimization_config` and `optimizations` in `skill-learning status --project .`. Cases, answers and scores are stored locally in SQLite. Synthetic answers cannot verify actual command execution or file changes.
+
+## Manually decide whether to keep a trial
 
 ![Compare two versions on the same task. Readers score the outputs without seeing version names. You decide what to do next.](docs/images/review.en.svg)
 
@@ -214,6 +230,14 @@ skill-learning rollback --project . --profile standalone --skill summary-source
 </details>
 
 ## Schedule evaluations
+
+The scheduler prioritizes prepared cases and can generate and score tasks for projects with automatic mode enabled. A `daily-review` state of `complete` means the scan finished. Check `attempted_reviews` and `waiting_projects` for review attempts and projects still waiting.
+
+Run `skill-learning daily-review --dry-run` to check each project without calling a model.
+
+- For `no-active-trial`, inspect `active` and `reflections` in `skill-learning status --project .`. Newly discarded drafts have a `reason`. The code `evidence-not-verified` means the excerpt could not be verified against a user correction or successful check.
+- For `no-manifest`, choose a tool and profile in `trial_targets`. Copy its `trial` into the review JSON and save it at the given `manifest` path. Exclude requests from earlier turns cited as evidence for the skill.
+- For `invalid-manifest`, check the filename and JSON format. A state of `ready` means a comparison was selected. Material checksums and runtime authorization are checked during execution.
 
 <details>
 <summary>Check all connected projects daily</summary>
@@ -337,9 +361,18 @@ launchctl print "gui/$(id -u)/com.example.skill-review"
 
 ## Update and removal
 
+**Automatic updates from stable GitHub releases are opt-in.** Starting with 0.1.8, an input in a connected project or a `daily-review` run can start a background check once every 24 hours. No checks run while idle. For a standard uv installation on 0.1.7 or earlier, upgrade once with the first command before enabling updates.
+
 ```text
 uv tool upgrade improve-skills-loop-system
+skill-learning update --enable
 ```
+
+Use `skill-learning update --status` for settings and the last result, `--check` for a read-only version check, `--now` for a one-time upgrade, and `--disable` to stop automatic checks or before uninstalling. Per-user settings live in `~/.portable-skill-learning/updates`, independent of `--state`.
+
+Only standard unpinned uv tool installs qualify. To switch a Git, local or pinned install to the stable channel, run `uv tool install --force --reinstall improve-skills-loop-system` once after 0.1.8 ships, then enable updates. Skip this command to retain a pin.
+
+The updater requires a newer stable GitHub tag and matching GitHub, PyPI and downloaded wheel SHA-256 hashes. It verifies the previous wheel first, leaves the current version intact on lookup or verification failure and attempts recovery if installation or the CLI check fails. It leaves project data, learned skills and hooks alone. [Release instructions](https://github.com/GIY0201/Improve-Skills-loop-System/blob/main/docs/releasing.md)
 
 To move an existing project to user hooks, rerun `skill-learning setup` with the original targets. Project hooks stay available while you approve user hooks. The same Codex event is processed once even if both hooks receive it. Saved evidence and schedules are retained.
 

@@ -156,7 +156,9 @@ class Store:
         from .trials import SHARING_SCHEMA
 
         with self.connection() as db:
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reflection'").fetchone():
+            tables = db.execute("""SELECT count(*) FROM sqlite_master WHERE type='table'
+                AND name IN ('reflection', 'reflection_discard', 'lesson_source')""").fetchone()[0]
+            if tables != 3:
                 db.executescript("BEGIN IMMEDIATE;" + SHARING_SCHEMA + REFLECTION_SCHEMA + "COMMIT;")
 
     @contextmanager

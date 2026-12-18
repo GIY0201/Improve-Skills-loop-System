@@ -132,7 +132,23 @@ skill-learning import-antigravity --project . --profile traycer-acp --transcript
 
 </details>
 
-## 如何决定是否保留试用版
+## 采用 SkillOpt 方式自动评估和改进
+
+默认关闭。将 `MODEL_ID` 替换为当前账户可用的完整模型 ID。默认为 Codex、`standalone` 和 `medium`。使用 Traycer 时添加 `--profile traycer-ambient`，使用 Claude Code 时添加 `--tool claude`。
+
+```text
+skill-learning optimize --project . --model MODEL_ID --dry-run
+skill-learning optimize --project . --model MODEL_ID --enable
+skill-learning daily-review --dry-run
+```
+
+`--enable` 只保存项目设置。请按下文说明在操作系统中定时运行 `daily-review`。每次每个项目处理一个技能，优先处理手动准备的评估文件，并将这些技能排除在自动改进之外。运行 `skill-learning optimize --project .` 可立即使用已保存的设置，添加 `--disable` 可关闭定时自动改进。若只运行一次，请指定 `--model MODEL_ID` 并省略 `--enable`。
+
+所选模型根据技能正文生成两个主题、每个主题两项使用虚构材料的纯文本任务。系统比较当前配置的上一版（首次为空）和试用版，隐藏版本并交换答案顺序，在独立会话中评分两次。结果明确时自动保留或回滚。仅在结论不明确且试用版有未通过的项目时，根据各题得分修改一次步骤和检查方法。改进版必须在四个新任务上分别胜过两个版本才会被采用。如无更新的纠正记录，改进版会在项目中共享。结论不明确则保留原试用版。
+
+首轮即可决定时额外调用11次，全流程最多33次。用 `--budget` 将每次执行限制在1到33次调用。`partial` 自动续跑，`error` 需解决问题后手动重试。要重新评估 `extend`，请指定新的 `--round`。使用 `skill-learning status --project .` 查看 `optimization_config` 和 `optimizations`。任务、答案和得分保存在本地 SQLite。此评估无法验证实际命令执行和文件修改是否成功。
+
+## 手动决定是否保留试用版
 
 ![用同一任务比较上一版和试用版，隐去版本信息后评分两次。是否采用建议由你决定。](docs/images/review.zh-CN.svg)
 
@@ -214,6 +230,14 @@ skill-learning rollback --project . --profile standalone --skill summary-source
 </details>
 
 ## 定时评估
+
+定时任务优先处理手动准备的用例，并为启用了自动改进的项目生成用例和评分。`daily-review` 的 `complete` 表示已完成项目扫描。`attempted_reviews` 显示尝试对比的次数，`waiting_projects` 显示仍在等待的项目数。
+
+运行 `skill-learning daily-review --dry-run` 即可查看各项目的状态，无需调用模型。
+
+- 如果显示 `no-active-trial`，请查看 `skill-learning status --project .` 中的 `active` 和 `reflections`。新丢弃的草稿会在 `reason` 中注明原因。`evidence-not-verified` 表示无法在用户纠正或成功的检查记录中核实引文。
+- 如果显示 `no-manifest`，请在 `trial_targets` 中选择工具和配置，将对应的 `trial` 填入评估 JSON，并保存到 `manifest` 指定的路径。之前轮次中作为技能依据的请求也应排除在评估用例之外。
+- 如果显示 `invalid-manifest`，请检查文件名和 JSON 格式。`ready` 表示已找到对比任务。材料哈希和工具授权将在执行时检查。
 
 <details>
 <summary>每天检查所有已连接的项目</summary>
@@ -337,9 +361,18 @@ launchctl print "gui/$(id -u)/com.example.skill-review"
 
 ## 更新和卸载
 
+**GitHub 正式版自动更新需主动开启。** 从 0.1.8 起，在已连接项目中输入请求或执行 `daily-review` 时，每 24 小时最多后台检查一次。闲置时不运行。使用标准 uv 安装的 0.1.7 及更早版本请先执行第一行升级一次。
+
 ```text
 uv tool upgrade improve-skills-loop-system
+skill-learning update --enable
 ```
+
+使用 `skill-learning update --status` 查看设置和上次结果，`--check` 只检查版本，`--now` 手动更新一次，`--disable` 关闭自动更新。卸载前也请先关闭。设置按用户保存在 `~/.portable-skill-learning/updates`，独立于 `--state`。
+
+仅支持未固定版本的标准 uv 工具安装。若要将 Git、本地或固定版本切换到正式版，请在 0.1.8 发布后执行一次 `uv tool install --force --reinstall improve-skills-loop-system`，再开启自动更新。若需保留原有固定版本，请跳过这条命令。
+
+仅当 GitHub 最新正式版更高，且 GitHub、PyPI 和下载的 wheel 的 SHA-256 一致时才更新。更新前也会验证旧版文件。查询或验证失败时保留当前版本，安装或启动检查失败时尝试恢复旧版。项目资料、已学习的技能和钩子保持不变。[发布说明](https://github.com/GIY0201/Improve-Skills-loop-System/blob/main/docs/releasing.md)
 
 若要改用用户级钩子，请使用原来的 `--target` 选项重新运行 `skill-learning setup`。批准新钩子前仍可使用项目钩子。即使两者都收到同一 Codex 事件，也只会处理一次。已有的学习依据和评估计划会保留。
 

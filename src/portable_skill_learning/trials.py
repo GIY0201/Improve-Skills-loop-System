@@ -40,6 +40,13 @@ CREATE TABLE IF NOT EXISTS usage (
 """
 
 SHARING_SCHEMA = """
+CREATE TABLE IF NOT EXISTS lesson_source (
+    project TEXT NOT NULL, tool TEXT NOT NULL, session TEXT NOT NULL, turn TEXT NOT NULL,
+    source_turn TEXT NOT NULL,
+    PRIMARY KEY (project, tool, session, turn),
+    FOREIGN KEY (project, tool, session, turn) REFERENCES lesson(project, tool, session, turn),
+    FOREIGN KEY (project, tool, session, source_turn) REFERENCES work(project, tool, session, turn)
+);
 CREATE TABLE IF NOT EXISTS shared_skill (
     project TEXT NOT NULL REFERENCES project(id), skill TEXT NOT NULL,
     version TEXT NOT NULL REFERENCES skill_version(id), PRIMARY KEY (project, skill)
@@ -160,7 +167,7 @@ class TrialBook:
                 WHERE s.project=? AND (? IS NULL OR s.skill=?) ORDER BY s.skill LIMIT 15""",
                 (project, skill, skill))]
 
-    def propose(self, work, lesson):
+    def propose(self, work, lesson, *, source_turn=None):
         if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", lesson["skill"]):
             raise ValueError("Invalid skill name")
         self.store.ensure_learning_schema()
@@ -194,6 +201,8 @@ class TrialBook:
                 db.execute("""INSERT INTO shared_skill VALUES (?,?,?)
                     ON CONFLICT(project,skill) DO UPDATE SET version=excluded.version""", (project, skill, version))
             db.execute("INSERT INTO lesson VALUES (?,?,?,?,?,?)", (*key, version, verified["input_id"]))
+            if source_turn is not None:
+                db.execute("INSERT INTO lesson_source VALUES (?,?,?,?,?)", (*key, source_turn))
             self._deliver(db, project)
         return version
 
@@ -237,12 +246,36 @@ class TrialBook:
                 raise ValueError("There is no active version to roll back")
             if row["state"] == "rolled_back":
                 return row["current"]
-            if row["current"]:
-                db.execute("INSERT OR IGNORE INTO shared_delivery VALUES (?,?,?,?)",
-                           (project, tool, profile, row["current"]))
-            previous = row["previous"]
-            self._activate(db, scope, previous, None, "rolled_back")
-            return previous
+            return self._restore(db, scope, row)
+
+    def _restore(self, db, scope, row):
+        if row["current"]:
+            db.execute("INSERT OR IGNORE INTO shared_delivery VALUES (?,?,?,?)", (*scope[:3], row["current"]))
+        self._activate(db, scope, row["previous"], None, "rolled_back")
+        return row["previous"]
+
+    def apply_optimization(self, db, active, state, candidate):
+        """Called in the transaction that commits the optimizer's final decision."""
+        scope = tuple(active[k] for k in ("project", "tool", "profile", "skill"))
+        current = active["current"]
+        if state == "rollback":
+            return self._restore(db, scope, active)
+        if state == "keep":
+            self._activate(db, scope, current, active["previous"], "kept")
+        elif state == "improved":
+            if not candidate or candidate["parent"] != current:
+                raise ValueError("Revision must derive from the evaluated version")
+            db.execute("""INSERT OR IGNORE INTO skill_version
+                VALUES (:id,:project,:skill,:parent,:body,:sha,:trigger_text,:tool,:artifact_hash)""", candidate)
+            # Only advance the shared head if a newer human correction isn't already queued.
+            db.execute("UPDATE shared_skill SET version=? WHERE project=? AND skill=? AND version=?",
+                       (candidate["id"], active["project"], active["skill"], current))
+            db.execute("INSERT OR IGNORE INTO shared_delivery VALUES (?,?,?,?)", (*scope[:3], candidate["id"]))
+            self._activate(db, scope, candidate["id"], current, "kept")
+            return candidate["id"]
+        elif state != "extend":
+            raise ValueError("Unknown optimization decision")
+        return current
 
     def active(self, project):
         with self.store.connection() as db:

@@ -25,6 +25,10 @@ CREATE TABLE IF NOT EXISTS reflection (
     FOREIGN KEY (project,tool,session,turn) REFERENCES work(project,tool,session,turn)
 );
 CREATE INDEX IF NOT EXISTS reflection_pending ON reflection(project,state,input_sequence);
+CREATE TABLE IF NOT EXISTS reflection_discard (
+    ticket TEXT PRIMARY KEY REFERENCES reflection(ticket) ON DELETE CASCADE,
+    reason TEXT NOT NULL
+);
 """
 
 SENSITIVE = re.compile(
@@ -111,9 +115,18 @@ def supports_evidence(record, draft):
         return not SENSITIVE.search(record.prompt) and _contains_excerpt(record.prompt, draft)
     for item in reversed(record.reads[-30:]):
         for command in _native_commands(item):
-            invoked = command.get("command", "")
+            # Codex records argv, while other runtimes supply a shell command.
+            # Inspect every argument for self-generated evidence without executing it.
+            invoked = command.get("command")
+            if isinstance(invoked, list):
+                if not invoked or not all(isinstance(arg, str) for arg in invoked) or not invoked[0].strip():
+                    continue
+                invoked = " ".join(invoked)
+            if not isinstance(invoked, str) or not invoked.strip():
+                continue
+            code = command.get("exit_code", command.get("exitCode"))
             output = command.get("aggregated_output", command.get("aggregatedOutput"))
-            if (command.get("exit_code", command.get("exitCode")) == 0 and isinstance(invoked, str)
+            if (type(code) is int and code == 0
                     and not any(marker in invoked for marker in ("portable_skill_learning.cli", "skill-learning", DRAFT_PREFIX))
                     and isinstance(output, str) and _contains_excerpt(output[:32000], draft)):
                 return True
@@ -261,15 +274,18 @@ class ReflectionBook:
                 AND o.kind='input' AND o.rowid<? GROUP BY w.turn ORDER BY max(o.rowid) DESC LIMIT 4""",
                 (*self.store.work_key(row)[:3], row["input_sequence"]))]
 
-    def finish(self, ticket, version=None):
+    def finish(self, ticket, version=None, *, reason=None):
         with self.store.connection(write=True) as db:
-            db.execute("""UPDATE reflection SET state=?,draft=NULL,version=? WHERE ticket=? AND state='staged'""",
-                       ("saved" if version else "discarded", version, ticket))
+            changed = db.execute("""UPDATE reflection SET state=?,draft=NULL,version=?
+                WHERE ticket=? AND state='staged'""", ("saved" if version else "discarded", version, ticket))
+            if changed.rowcount and not version and reason:
+                db.execute("INSERT INTO reflection_discard VALUES (?,?)", (ticket, reason))
 
     def status(self, project):
         self.store.ensure_learning_schema()
         with self.store.connection() as db:
-            return [dict(row) for row in db.execute("""SELECT tool,session,turn,state,version FROM reflection
+            return [dict(row) for row in db.execute("""SELECT tool,session,turn,state,version,reason FROM reflection
+                LEFT JOIN reflection_discard USING(ticket)
                 WHERE project=? AND (state!='open' OR expires>?) ORDER BY input_sequence DESC LIMIT 30""",
                 (project, int(time.time())))]
 

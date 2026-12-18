@@ -81,6 +81,8 @@ def test_daily_ready_waiting_failure_and_newly_connected(tmp_path, monkeypatch):
     existing = ids["existing"]
     plans = daily.run_daily(store, "standalone", [], dry_run=True)
     assert {row["project"] for row in plans["projects"]} == {existing, ids["broken"]}
+    assert plans["attempted_reviews"] == 0 and plans["waiting_projects"] == 2
+    assert all(row["reason"] == "no-active-trial" and row["trial_targets"] == [] for row in plans["projects"])
     assert not (store.directory / "daily-reviews").exists()
 
     new = install.setup(store, roots["new"], ["codex"])["project"]
@@ -109,6 +111,13 @@ def test_daily_ready_waiting_failure_and_newly_connected(tmp_path, monkeypatch):
 
     monkeypatch.setattr(replay, "run_codex", fake_runtime)
     pair = [(roots["new"], queue)]
+    missing_trial = json.loads(content)
+    del missing_trial["trial"]
+    pack.write_text(json.dumps(missing_trial), encoding="utf-8")
+    invalid = daily.run_daily(store, "standalone", pair, dry_run=True)
+    target = next(row for row in invalid["projects"] if row["project"] == new)
+    assert target["reason"] == "invalid-manifest" and target["invalid_manifests"] == 1
+    pack.write_bytes(content)
     dry = daily.run_daily(store, "standalone", pair, dry_run=True)
     assert not calls
     assert {row["project"]: row["state"] for row in dry["projects"]} == {

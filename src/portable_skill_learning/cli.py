@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import daily, guidance, install, onboarding
+from . import daily, guidance, install, onboarding, optimizer
 from .adapters import antigravity, claude, codex
 from .reflection import TICKET, ReflectionBook, annotate, launch_settlement
 from .replay import ReplayBook, run_review
@@ -22,6 +22,9 @@ INTAKE = {**ADAPTERS, "antigravity": antigravity}
 
 
 def _advance(store, project):
+    from .updates import launch_if_due
+
+    launch_if_due()
     try:
         store.drain(limit=12)
         settle_reflections(store, project, limit=4, inline=True)
@@ -142,6 +145,16 @@ def _parser():
     parser.add_argument("--state", type=Path, default=Path(os.environ.get(
         "PORTABLE_SKILL_STATE", str(Path.home() / ".portable-skill-learning"))))
     commands = parser.add_subparsers(dest="command", required=True)
+    update = commands.add_parser("update", help="Check GitHub releases or manage automatic uv tool updates")
+    actions = update.add_mutually_exclusive_group()
+    for name, description in (
+            ("status", "Show local settings and the last result (default)"),
+            ("check", "Check for a newer stable release without installing"),
+            ("now", "Verify and install a newer release once"),
+            ("enable", "Check daily on connected use and install verified releases"),
+            ("disable", "Stop automatic updates")):
+        actions.add_argument("--" + name, action="store_const", dest="action", const=name, help=description)
+    update.set_defaults(action="status")
     setup = commands.add_parser("setup", help="Detect clients, register this project and install its hooks")
     setup.add_argument("--project", type=Path, default=Path.cwd())
     setup.add_argument("--target", choices=install.TARGETS, action="append", default=[],
@@ -160,6 +173,20 @@ def _parser():
     exclusion.add_argument("--include", action="store_true", help="Restore the question for this folder")
     startup_hook = commands.add_parser("onboarding-hook")
     startup_hook.add_argument("--tool", choices=onboarding.TOOLS, required=True)
+    optimize = commands.add_parser("optimize", help="Generate, grade and improve one active skill trial")
+    optimize.add_argument("--project", type=Path, default=Path.cwd())
+    optimize.add_argument("--tool", choices=tuple(ADAPTERS), help="Reviewer (default: codex)")
+    optimize.add_argument("--profile", help="Reviewer profile (default: standalone)")
+    optimize.add_argument("--skill", help="Limit optimization to this skill")
+    optimize.add_argument("--model", help="Model ID. Omit to use the project's saved optimizer settings.")
+    optimize.add_argument("--effort", help="Reasoning effort (default: medium)")
+    optimize.add_argument("--round", help="Use a new ID to reevaluate an inconclusive trial")
+    optimize.add_argument("--budget", type=int,
+                          help="Maximum model calls per invocation (1-33). Resume with the same round.")
+    mode = optimize.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="Preview a trial without model calls or changes")
+    mode.add_argument("--enable", action="store_true", help="Save these options for daily-review without running")
+    mode.add_argument("--disable", action="store_true", help="Stop automatic optimization for this project")
     for name, description in (
         ("daily-review", "Check or run prepared reviews across connected projects"),
         ("daily-install", "Register a shared daily Windows evaluation task"),
@@ -242,6 +269,9 @@ def _parser():
 
 
 def _dispatch(args, store):
+    if args.command == "update":
+        from .updates import run
+        return run(args.action)
     if args.command == "hook":
         if args.scope == "user" and args.tool != "codex":
             raise ValueError("User learning hooks are supported for Codex only")
@@ -259,7 +289,11 @@ def _dispatch(args, store):
     if args.command == "onboarding-exclude":
         return onboarding.set_exclusion(store, args.project, include=args.include)
     if args.command == "daily-review":
-        return daily.run_daily(store, args.profile, args.queue, dry_run=args.dry_run)
+        result = daily.run_daily(store, args.profile, args.queue, dry_run=args.dry_run)
+        if not args.dry_run:
+            from .updates import launch_if_due
+            launch_if_due()
+        return result
     if args.command == "daily-install":
         if not identifier(args.profile):
             raise ValueError("Invalid preferred profile")
@@ -283,6 +317,19 @@ def _dispatch(args, store):
     project = store.route(args.project)
     if project is None:
         raise ValueError("Path does not belong to exactly one registered project")
+    if args.command == "optimize":
+        if args.disable:
+            return optimizer.configure(store, project, None)
+        config = {"tool": "codex", "profile": "standalone", "skill": None, "model": None,
+                  "effort": "medium", "round": "auto", "budget": optimizer.MAX_CALLS}
+        if args.model is None:
+            config.update(optimizer.settings(store, project) or {})
+            if not config["model"]:
+                raise ValueError("Specify --model to start optimization for this project")
+        config.update({key: getattr(args, key) for key in config if getattr(args, key) is not None})
+        if args.enable:
+            return optimizer.configure(store, project, config)
+        return optimizer.run(store, project, config, dry_run=args.dry_run)
     if args.command == "bind":
         if args.tool == "antigravity" and args.surface not in antigravity.IMPORT_SURFACES:
             raise ValueError("Use the standalone CLI or App for hooks, or traycer-acp for selected transcript import")
@@ -302,6 +349,8 @@ def _dispatch(args, store):
         return {"project":project, "work":store.work(project), "active":book.active(project),
                 "usage":book.usages(project), "connections":store.capabilities(project),
                 "reflections":ReflectionBook(store).status(project),
+                "optimization_config": optimizer.settings(store, project),
+                "optimizations": optimizer.history(store, project),
                 "shared":[{key: row[key] for key in ("skill", "id")} for row in book.catalogue(project)],
                 "reviews":ReplayBook(store).reports(project)}
     if args.command == "work":
@@ -350,7 +399,7 @@ def main():
     if sys.stdout is not None:
         sys.stdout.reconfigure(encoding="utf-8")
         print(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False))
-    if args.command == "daily-review" and result["state"] == "error":
+    if args.command in ("daily-review", "optimize", "update") and result.get("state") == "error":
         raise SystemExit(1)
     text = guidance.render(result) if args.command in ("setup", "doctor") else ""
     if text and sys.stderr is not None:

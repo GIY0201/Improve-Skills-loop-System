@@ -8,7 +8,7 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
-from . import install
+from . import install, optimizer
 from .adapters.codex import EVALUATION
 from .replay import ReplayBook, _manifest, _review_lock, run_review
 from .store import atomic_write, digest, identifier, normalized
@@ -93,7 +93,24 @@ def _project_result(store, book, project, root, tools, queue, preferred, availab
     result = {"project": project, "root": str(root), "queue": str(queue), "state": "waiting",
               "connected_tools": sorted(tools), "active_trials": len(set(trials.values())),
               "manifests": manifests, "ready_reviews": len(runnable), "invalid_manifests": invalid}
+    if dry_run:
+        result["trial_targets"] = [
+            {"tool": tool, "profile": profile, "skill": skill, "trial": version,
+             "manifest": str(queue / f"{skill}.json")}
+            for (tool, profile, skill), version in sorted(trials.items())
+        ]
     if not runnable:
+        config = optimizer.settings(store, project)
+        if config and (config["tool"], config["profile"]) in relevant:
+            if config["tool"] not in available:
+                return result | {"reason": "reviewer-unavailable"}
+            # A manual pack owns that skill even when its round has already finished.
+            reserved = {path.stem for path in queue.glob("*.json")}
+            auto = optimizer.run(store, project, config, scheduled=True, dry_run=dry_run, reserved=reserved)
+            if auto["state"] != "waiting":
+                return result | auto | {"mode": "optimize", "ready_reviews": 1}
+            if trials and not manifests:
+                return result | {"reason": auto["reason"]}
         if choices:
             reason = "reviewer-unavailable"
         elif not profiles:
@@ -102,6 +119,8 @@ def _project_result(store, book, project, root, tools, queue, preferred, availab
             reason = "no-active-trial"
         elif not manifests:
             reason = "no-manifest"
+        elif invalid == manifests:
+            reason = "invalid-manifest"
         else:
             reason = "no-new-or-partial-matching-review"
         return result | {"reason": reason}
@@ -140,6 +159,9 @@ def _report(store, preferred, mappings, dry_run):
         except (OSError, ValueError, KeyError, sqlite3.Error) as error:
             report["projects"].append({"project": project, "root": str(root), "state": "error",
                                        "error": str(error)})
+    report["attempted_reviews"] = sum(("review" in row) + row.get("attempted_reviews", 0)
+                                      for row in report["projects"])
+    report["waiting_projects"] = sum(row["state"] == "waiting" for row in report["projects"])
     report["state"] = "error" if any(row["state"] == "error" for row in report["projects"]) else "complete"
     return report
 
