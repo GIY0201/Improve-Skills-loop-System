@@ -1,15 +1,26 @@
 name: Publish stable release
 
 on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch: {}  # read-only rehearsal
   release:
     types: [published]
+
+concurrency:
+  group: stable-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
   test:
-    if: ${{ !github.event.release.prerelease && !github.event.release.draft }}
+    if: >-
+      github.repository == 'GIY0201/Improve-Skills-loop-System' &&
+      ((github.event_name == 'push' && github.event.created && !github.event.deleted) ||
+       (github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -21,24 +32,16 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: ${{ matrix.python }}
-      - name: Match the tag to the package version
-        env:
-          TAG: ${{ github.event.release.tag_name }}
-        run: |
-          python - <<'PY'
-          import os, re, tomllib
-          with open("pyproject.toml", "rb") as source:
-              project = tomllib.load(source)["project"]
-          if (project["name"] != "improve-skills-loop-system"
-                  or not re.fullmatch(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}", project["version"])
-                  or os.environ["TAG"] != "v" + project["version"]):
-              raise SystemExit("Publish the exact stable vX.Y.Z from pyproject.toml")
-          PY
+      - name: Match the stable tag to the package version
+        if: github.event_name != 'workflow_dispatch'
+        run: python -I scripts/release.py check --tag "$GITHUB_REF_NAME"
       - run: python -m pip install pytest
-      - run: python -m pytest -q
+      - run: python -m pytest -q tests scripts/test_release.py
 
   build:
     needs: test
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -47,9 +50,16 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.14"
+      - name: Check publication state and the tag target
+        id: plan
+        if: github.event_name != 'workflow_dispatch'
+        run: python -I scripts/release.py plan --tag "$GITHUB_REF_NAME"
       - run: python -m pip install build
       - run: python -m build
       - run: python -m pip install --no-index dist/*.whl && skill-learning update --status
+      - name: Verify existing public files without publishing
+        if: github.event_name == 'workflow_dispatch'
+        run: python -I scripts/release.py verify
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: distributions
@@ -58,19 +68,37 @@ jobs:
 
   attach:
     needs: build
+    if: >-
+      github.event_name != 'workflow_dispatch' &&
+      (needs.build.outputs.mode == 'create' || needs.build.outputs.mode == 'attach')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.14"
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: distributions
           path: dist/
-      - name: Attach the exact distributions used for PyPI
+      - name: Recheck the tag and release before writing
+        id: recheck
+        run: python -I scripts/release.py plan --tag "$GITHUB_REF_NAME"
+      - name: Create or populate the GitHub release without replacing files
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$TAG" dist/*.whl dist/*.tar.gz --repo "$GITHUB_REPOSITORY"
+          MODE: ${{ steps.recheck.outputs.mode }}
+        run: |
+          case "$MODE" in
+            create) gh release create "$GITHUB_REF_NAME" dist/*.whl dist/*.tar.gz --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY" ;;
+            attach) gh release upload "$GITHUB_REF_NAME" dist/*.whl dist/*.tar.gz --repo "$GITHUB_REPOSITORY" ;;
+            *) exit 1 ;;
+          esac
+      - run: python -I scripts/release.py attached --tag "$GITHUB_REF_NAME" --dist dist
 
   publish:
     needs: attach
@@ -84,3 +112,19 @@ jobs:
           name: distributions
           path: dist/
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+
+  verify:
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.14"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: distributions
+          path: dist/
+      - run: python -I scripts/release.py verify --tag "$GITHUB_REF_NAME" --dist dist
