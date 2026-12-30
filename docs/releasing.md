@@ -1,6 +1,6 @@
 # 정식 릴리스와 자동 업데이트
 
-배포 단위는 `improve-skills-loop-system` Python 패키지입니다. `main`에 코드를 병합하거나 태그만 만들어도 설치본이 바뀌지는 않습니다. [GitHub Releases](https://github.com/GIY0201/Improve-Skills-loop-System/releases)에서 정식 릴리스를 발행하면 [release.yml](../.github/workflows/release.yml)이 실행됩니다.
+`main`의 검증한 커밋에 **새 정식 태그 `vX.Y.Z` 하나를 푸시**하면 [release.yml](../.github/workflows/release.yml)이 GitHub 릴리스를 만들고 같은 파일을 PyPI에 게시합니다. 기존처럼 GitHub에서 정식 릴리스를 직접 발행해도 같은 검사를 거칩니다. 일반 커밋과 초안, 사전 릴리스 발행은 배포를 시작하지 않습니다. 사전 검토용 태그에는 `vX.Y.Z-rc1`처럼 접미사를 붙이세요. 정식 태그를 먼저 푸시하는 순간 배포 요청이 됩니다.
 
 ## 최초 설정
 
@@ -14,14 +14,37 @@
 | Workflow | `release.yml` |
 | Environment | `pypi` |
 
-## 배포할 때
+## 정식판 발행
 
-1. `pyproject.toml`의 버전을 올리고 변경 사항과 워크플로를 기본 브랜치에 반영합니다. 로컬에서 `uv run --no-project --with pytest python -m pytest`로 검사합니다.
-2. 검증한 커밋을 가리키는 태그로 GitHub 정식 릴리스를 발행합니다. 예를 들어 버전 `0.1.8`의 태그는 `v0.1.8`입니다. 최신 릴리스로 지정합니다. 초안과 사전 릴리스는 건너뜁니다. 배포 파일은 워크플로가 첨부하므로 직접 추가하지 않습니다.
-3. Actions에서 Python 3.11~3.14 테스트, 패키지 빌드와 설치 검사, GitHub 첨부, PyPI 게시가 차례로 성공했는지 확인합니다. GitHub는 릴리스 발행 후 파일 첨부를 허용해야 합니다.
-4. GitHub와 [PyPI](https://pypi.org/project/improve-skills-loop-system/)에서 같은 버전의 wheel과 SHA-256을 확인합니다. 직전 정식판을 설치한 별도 환경에서 `skill-learning update --check`, `skill-learning update --now`, `skill-learning update --status`로 확인합니다.
+1. 변경 사항과 버전을 `main`에 반영합니다. `pyproject.toml`의 버전은 PyPI 최신판보다 높아야 합니다. 아래 명령은 로컬 커밋이 원격 `main`과 일치할 때 새 태그 하나만 올립니다. 기존 태그를 옮기거나 재사용하지 마세요.
 
-GitHub 첨부 후 PyPI 단계만 실패하면 게시자 설정을 먼저 확인하고 실패한 작업만 다시 실행합니다. 같은 버전을 새 파일로 덮어쓰지 않습니다. 이미 게시한 릴리스에 문제가 있다면 더 높은 패치 버전으로 수정합니다. 새 버전의 자동 설치에는 이전 버전의 복구 파일도 필요하므로 이전 릴리스와 첨부 파일을 보존합니다.
+   ```sh
+   git fetch origin main &&
+   test "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)" &&
+   test -z "$(git status --porcelain)" &&
+   tag=$(uv run --no-project --python 3.14 python -I scripts/release.py check) &&
+   git tag -a "$tag" -m "$tag" &&
+   git push origin "refs/tags/$tag"
+   ```
+
+2. [Actions](https://github.com/GIY0201/Improve-Skills-loop-System/actions/workflows/release.yml)에서 Python 3.11~3.14 시험과 빌드, 격리 설치 점검을 확인합니다. 태그, 원격 `main`, 검증한 커밋을 게시 직전에 다시 대조합니다. GitHub에 wheel과 소스 배포본을 첨부하고 원래 빌드와 SHA-256을 대조한 후 `pypi` 환경에서 Trusted Publishing을 사용합니다.
+3. 마지막 `verify` 단계가 양쪽 파일 이름과 SHA-256, PyPI 게시 취소 여부를 확인합니다. 같은 버전이 두 곳에서 이미 일치하면 게시를 생략합니다. 이전 정식판의 복구 파일은 그대로 유지합니다.
+
+## 공개 파일을 변경하지 않고 확인
+
+- 게시된 버전이 `main`에 있을 때 Actions의 **Run workflow**에서 `main`을 선택하면 시험과 빌드, 설치 점검, 공개 파일 대조만 실행합니다. 이 경로에서는 GitHub 릴리스 쓰기와 PyPI 인증 작업이 실행되지 않습니다.
+- 로컬에서는 깨끗한 저장소 루트에서 `uv run --no-project --python 3.14 python -I scripts/release.py local`로 새 복제본에 같은 시험과 빌드, 설치 검사를 실행합니다. `local` 대신 `verify`를 지정하면 현재 버전의 공개 파일 두 쌍을 대조합니다.
+
+## 중단 시 처리
+
+- 실행기가 배정되지 않으면 Actions에서 해당 태그의 대기 작업을 확인합니다. 실행기를 쓸 수 없을 때만 대기 작업을 취소하고, 두 곳 모두 파일이 없는지 확인한 뒤 신뢰할 수 있는 환경에서 아래 예비 명령을 사용합니다. 빌드 도구와 GitHub CLI 인증이 필요합니다. 해당 프로젝트로 한정된 일회용 PyPI 토큰을 실행할 프로세스의 `UV_PUBLISH_TOKEN`으로만 전달하고 사용 후 폐기합니다. 토큰을 명령줄이나 저장소에 넣지 마세요.
+- `vX.Y.Z`를 이미 푸시한 태그로 바꾸세요. `--publish`를 명시하면 시험부터 두 채널 게시와 해시 대조까지 수행합니다. 로컬 경로는 GitHub Actions의 빌드 출처 증명을 제공하지 않습니다.
+
+  ```sh
+  uv run --no-project --python 3.14 python -I scripts/release.py local --tag vX.Y.Z --publish
+  ```
+
+- GitHub 첨부 후 PyPI 단계만 실패했다면 원래 빌드의 실패한 작업만 재실행합니다. 파일이 일부 누락됐거나 해시가 다르면 자동 덮어쓰기를 중단합니다. 재빌드한 파일로 기존 버전을 대체하지 말고 원본 산출물을 확인하세요. 수정이 필요하면 더 높은 패치 버전으로 발행합니다.
 
 ## 설치자에게 알릴 내용
 
