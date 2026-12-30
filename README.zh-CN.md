@@ -19,6 +19,8 @@ skill-learning setup
 
 `setup` 会登记检测到的工具的对话记录目录，并在保留现有设置和钩子的同时添加学习钩子。只想预览改动时，将第二条命令换成 `skill-learning setup --dry-run`。在其他项目中只需重新运行 `setup`。
 
+首次交互式运行 `setup` 时，会询问所有已连接项目共用的每日复查时间。输入本地时间（如 `07:30`）即可启用，可能产生模型费用。直接按 Enter 会跳过，之后不再询问。已有计划会保留。脚本可使用 `--daily-at 07:30` 或 `--skip-daily`。未指定时间的非交互运行和 `--dry-run` 均不会注册任务。
+
 1. **检查钩子。** 分别在要使用的 Codex 配置中打开 `/hooks`，检查并批准新增钩子。如果 Antigravity 询问是否信任工作区钩子，请先核对内容。Claude Code 无需单独批准。
 2. **新建对话。** 工具在会话开始时加载钩子，安装前已打开的对话不会加载新设置。
 3. **检查连接。** 用以下命令查看待完成的设置。完成首次任务后，还可以查看当前生效的版本和读取记录。
@@ -55,6 +57,8 @@ uv tool install improve-skills-loop-system && "$(uv tool dir --bin)/skill-learni
 4. **复用。** 当新请求匹配已保存的任务短语时，钩子会提示智能体读取对应版本。可在 `status` 的 `active` 中查看生效版本，在 `usage` 中查看读取记录。
 
 `skill-learning work --project .` 会重新检查待处理的草案，并列出仍在试用其他版本的配置。
+
+`work` 和正式运行的 `daily-review` 会复查长对话中遗漏的读取记录。对于混有 Shell 通知的 Codex 轮次，只有已发放的读取凭证和全文均匹配才会记录读取，且不会从该轮次学习规则。`reads_recorded` 是本次复查新增的读取数。请另行确认实际答复是否应用了规则。
 
 <details>
 <summary>用文件验证一条纠正规则</summary>
@@ -242,7 +246,7 @@ skill-learning rollback --project . --profile standalone --skill summary-source
 <details>
 <summary>每天检查所有已连接的项目</summary>
 
-在 Windows 上，先预览队列，再为当前登录账户注册一个共用任务。示例在当地时间每天早上 5 点运行。其他系统可使用系统调度器定时运行 `skill-learning daily-review`。
+首次跳过后可运行 `skill-learning daily-install --at 07:30` 注册。macOS 使用 launchd，Windows 使用任务计划程序，Linux 使用 systemd 用户计时器。请在系统中管理现有任务。下面是指定 Windows 账户的示例。
 
 ```powershell
 skill-learning daily-review --dry-run

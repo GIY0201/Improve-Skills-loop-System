@@ -23,6 +23,7 @@ MAX_PROMPT = 32 * 1024
 TRAYCER_ORIGIN = ("traycer-agents", "vscode")
 STANDALONE_ORIGINS = {("codex-tui", "cli"), ("codex_exec", "exec")}
 A2A = re.compile(r"(?im)^\s*(?:\[traycer:agent-message\]|Agent message from .+ \(agent )")
+SHELL_NOTICE = re.compile(r'^\s*\[Shell [^\r\n]*? — system-delivered notification, not a user message\.')
 
 
 @dataclass(frozen=True)
@@ -89,7 +90,7 @@ def _native_turn(rows, session, turn):
     completed = []
     reads = []
     current_cwd = ""
-    for row in rows:
+    for row_no, row in enumerate(rows, start=1):
         payload = row["payload"]
         kind = row.get("type")
         if kind == "turn_context" and payload.get("turn_id") == turn:
@@ -111,8 +112,12 @@ def _native_turn(rows, session, turn):
             item = payload.get("item") or {}
             if item.get("type") == "UserMessage":
                 inputs.append(item)
-            if item.get("type") in {"CommandExecution", "McpToolCall", "commandExecution", "mcpToolCall"}:
-                reads.append(item)
+            if started and not completed and item.get("type") in {
+                    "CommandExecution", "McpToolCall", "commandExecution", "mcpToolCall"}:
+                if "id" not in item and item.get("type") in {"CommandExecution", "commandExecution"}:
+                    reads.append({**item, "id": f"line-{row_no}"})
+                else:
+                    reads.append(item)
     return started, inputs, native_text, completed, current_cwd, reads
 
 
@@ -129,7 +134,25 @@ def _transcript_scope_path(resolved):
     return resolved
 
 
-def read_turn(path, sessions_root, session, turn, surface, prompt_hash):
+def _receipt_inputs(inputs, native_text, hashes):
+    """Traycer can deliver shell notices as extra user events in a single turn."""
+    if not inputs or len(inputs) != len(native_text):
+        return False
+    ids, observed = set(), set()
+    notices = 0
+    for item, text in zip(inputs, native_text):
+        if (not text or _text(item.get("content"), {"text"}) != text
+                or not identifier(item.get("id")) or item["id"] in ids
+                or item.get("client_id") or A2A.search(text)):
+            return False
+        ids.add(item["id"])
+        observed.add(digest(text.encode()))
+        if SHELL_NOTICE.match(text):
+            notices += 1
+    return notices > 0 and len(inputs) - notices <= 1 and bool(hashes) and hashes <= observed
+
+
+def read_turn(path, sessions_root, session, turn, surface, prompt_hash, *, receipt_hashes=None):
     """Use only native events for input provenance and parent completion."""
     if not path or not prompt_hash:
         return NativeTurn("observed", "input fingerprint or transcript is missing")
@@ -168,12 +191,21 @@ def read_turn(path, sessions_root, session, turn, surface, prompt_hash):
         return NativeTurn("excluded", "child or delegated turn")
     if len(completions) != 1 or completions[0].get("type") != "task_complete":
         return NativeTurn("observed", "unique native task_complete is missing")
-    if completions[0].get("root_turn_id") != turn or len(inputs) != 1 or len(native_text) != 1:
+    if completions[0].get("root_turn_id") != turn:
+        return NativeTurn("observed", "native completion belongs to another root")
+    if traycer and receipt_hashes and _receipt_inputs(inputs, native_text, receipt_hashes):
+        # No prompt or input ID is attributed. The worker still requires a matching
+        # project, pin, nonce, complete body and successful native command.
+        return NativeTurn("observed", "shell notifications in turn; verify reads only",
+                          cwd or meta["cwd"], reads=tuple(reads), workspace_roots=tuple(roots))
+    if len(inputs) != 1 or len(native_text) != 1:
         return NativeTurn("observed", "unique top-level user input is missing")
     item = inputs[0]
     text = _text(item.get("content"), {"text"})
     if text is None or not identifier(item.get("id")):
         return NativeTurn("observed", "user input has unsupported content")
+    if SHELL_NOTICE.match(text):
+        return NativeTurn("observed", "shell notification is not a learning input")
     if A2A.search(text) or (traycer and item.get("client_id")):
         return NativeTurn("excluded", "Traycer agent message or unverified injected input")
     if not traycer and attribution.get("turn_trigger") != "user":

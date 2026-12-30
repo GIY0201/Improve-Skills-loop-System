@@ -189,7 +189,7 @@ class _Cycle:
             self.failure = str(error)
             raise
 
-    def step(self, stage, instructions, payload, validate):
+    def step(self, stage, instructions, payload, validate, *, output_schema=None):
         self.stage = stage
         with self.store.connection() as db:
             prior = db.execute("SELECT response FROM optimization_step WHERE job=? AND stage=?",
@@ -200,7 +200,7 @@ class _Cycle:
         with TemporaryDirectory(dir=self.root) as folder:
             request = replay.ReplayInput(Path(folder), self.home, prompt, (), digest(prompt.encode()),
                                          None, "", self.config["model"], self.config["effort"], 120,
-                                         instructions=instructions)
+                                         instructions=instructions, output_schema=output_schema)
             evidence = self.call(request)
         response = tasks.parse(evidence["text"])
         result = validate(response)
@@ -243,11 +243,14 @@ class _Cycle:
                         or row["evidence"]["skill_sha"] != (expected["sha"] if expected else digest(b""))):
                     raise ValueError("Stored comparison no longer matches the evaluated versions")
             readings = []
+            counts = {case["id"]: len(case["questions"]) for case in pack}
+            schema = tasks.judge_schema(pack)
             for reading in range(2):
                 items, order = tasks.blind(pack, completed, self.seed + name, reading)
                 readings.append(self.step(f"{name}-judge-{reading+1}", tasks.JUDGE,
-                                          {"task": "judge", "cases": items},
-                                          lambda doc: tasks.scores(doc, pack, order)))
+                                          {"task": "judge", "cases": items, "score_counts": counts},
+                                          lambda doc: tasks.scores(doc, pack, order),
+                                          output_schema=schema))
             path = Path(folder) / "assessment.json"
             path.write_text(json_text(tasks.evidence(pack, completed, readings)), encoding="utf-8")
             result = self.book.assess(self.project, report["id"], path)

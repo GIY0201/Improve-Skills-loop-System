@@ -3,12 +3,13 @@
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 from contextlib import nullcontext
 from pathlib import Path
 from shlex import quote
 
-from . import guidance, install
+from . import guidance, install, schedule
 from .adapters import codex
 from .store import configured_path, normalized
 
@@ -130,6 +131,16 @@ def hint(store, tool, payload):
         project_path = root.as_posix() if tool == "claude" else str(root)
         setup = _cli(store, tool, "setup", "--project", project_path)
         exclude = _cli(store, tool, "onboarding-exclude", "--project", project_path)
+        try:
+            offer = schedule.offer_daily(store)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            offer = False
+        timing = (
+            "With Connect, also ask what local time (HH:MM) to review skills daily across all connected "
+            "projects, or skip. Explain that model charges may apply. Append --daily-at HH:MM to setup "
+            "only for an explicitly chosen valid time (00:00 through 23:59). Append --skip-daily for an "
+            "explicit refusal. Without a time do not schedule anything. "
+        ) if offer else ""
         context = (
             "The skill learning setup check found no connector for this client in the current project. "
             "In the first user-facing reply, before beginning the requested work, ask whether to connect "
@@ -139,6 +150,7 @@ def hint(store, tool, payload):
             "Connect, run the setup command below and report any hook trust or restart steps it prints. "
             "Only after the user explicitly chooses Exclude, run the exclusion command. On Skip or after "
             "the selected action, continue the original work without asking again this session. "
+            f"{timing}"
             "The following commands are JSON strings. Decode the selected string before running it. "
             f"Setup command: {json.dumps(setup, ensure_ascii=False)}. "
             f"Exclusion command: {json.dumps(exclude, ensure_ascii=False)}."

@@ -19,6 +19,8 @@ skill-learning setup
 
 `setup` registers the transcript folders of detected clients and adds learning hooks while preserving existing settings and hooks. To preview changes, replace the second command with `skill-learning setup --dry-run`. Repeat only the setup step for each additional project.
 
+The first interactive `setup` asks when to review skills daily across all connected projects. Enter local time such as `07:30` to opt in. Model charges may apply. Press Enter to skip and suppress later prompts. Existing schedules are preserved. For scripts, use `--daily-at 07:30` or `--skip-daily`. Noninteractive setup without a time and `--dry-run` never register a job.
+
 1. **Check the hooks.** In each Codex profile, inspect and approve the new hooks in `/hooks`. Review the workspace trust prompt if Antigravity shows one. Claude Code needs no separate approval step.
 2. **Start a new chat.** Clients load hooks when a session starts. A chat that was open during setup will miss them.
 3. **Check the connection.** Use the commands below to see any remaining setup steps and, after your first task, active versions and read records.
@@ -55,6 +57,8 @@ uv tool install improve-skills-loop-system && "$(uv tool dir --bin)/skill-learni
 4. **Reuse.** When a request matches a saved task phrase, the hook asks the agent to read that specific version. Look under `active` in `status` for versions and `usage` for evidence of reads.
 
 `skill-learning work --project .` retries pending proposals and lists profiles still trying another version.
+
+`work` and live `daily-review` recheck missing reads from long conversations. A Codex turn containing shell notices can prove a read with a matching issued receipt and full text. It cannot teach a rule. `reads_recorded` counts new daily read records. Check the actual answer separately for application.
 
 <details>
 <summary>Try a correction that can be checked against a file</summary>
@@ -242,7 +246,7 @@ Run `skill-learning daily-review --dry-run` to check each project without callin
 <details>
 <summary>Check all connected projects daily</summary>
 
-On Windows, preview the queue and register one shared task for your signed-in account. This example runs at 05:00 local time. On other systems, schedule `skill-learning daily-review` with the OS scheduler.
+If you skipped scheduling, run `skill-learning daily-install --at 07:30` later. This uses launchd on macOS, Task Scheduler on Windows and a systemd user timer on Linux. Manage existing jobs in the OS scheduler. The Windows example specifies the account.
 
 ```powershell
 skill-learning daily-review --dry-run

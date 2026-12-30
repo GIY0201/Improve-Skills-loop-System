@@ -20,6 +20,8 @@ skill-learning setup
 
 `setup`은 감지한 도구의 대화 기록 경로를 등록하고 기존 설정과 훅을 보존하면서 학습 훅을 추가합니다. 변경 사항만 먼저 보려면 두 번째 명령 대신 `skill-learning setup --dry-run`을 실행하세요. 추가 프로젝트에서는 `setup`만 다시 실행하면 됩니다.
 
+첫 대화형 `setup`에서 **모든 연결 프로젝트에 공통으로 쓸 매일 검토 시간**을 묻습니다. 현지 시각을 `07:30`처럼 입력하면 예약합니다. 모델 사용료가 발생할 수 있습니다. Enter를 누르면 예약을 건너뛰고 다음 프로젝트에서는 다시 묻지 않습니다. 기존 예약은 유지합니다. 비대화형 실행에서는 `--daily-at 07:30`으로 신청하거나 `--skip-daily`로 건너뜁니다. 옵션이 없거나 `--dry-run`이면 예약하지 않습니다.
+
 1. **훅을 확인합니다.** Codex는 사용할 프로필마다 `/hooks`에서 새 훅을 확인하고 승인합니다. Antigravity에서 작업 공간 훅을 신뢰할지 물으면 내용을 검토하세요. Claude Code에는 별도 승인 단계가 없습니다.
 2. **새 채팅을 엽니다.** 도구는 세션 시작 시 훅을 읽습니다. 설치 전에 열어 둔 채팅에는 적용되지 않습니다.
 3. **연결을 확인합니다.** 아래 두 명령으로 연결 상태와 남은 설정을 확인하고, 첫 작업 후에는 활성 스킬과 읽기 기록을 살펴보세요.
@@ -56,6 +58,8 @@ uv tool install improve-skills-loop-system && "$(uv tool dir --bin)/skill-learni
 4. **필요할 때 불러옵니다.** 다음 요청이 등록된 작업 문구와 일치하면 훅이 해당 버전을 읽도록 안내합니다. `status`의 `active`에서 버전을, `usage`에서 실제 읽기 기록을 확인하세요.
 
 `skill-learning work --project .`은 대기 중인 초안을 다시 확인하고 다른 시험판을 사용 중인 프로필을 보여 줍니다.
+
+긴 대화의 읽기 기록은 `work`와 실제 `daily-review`에서 다시 확인합니다. 셸 알림이 섞인 Codex 턴에서는 발급한 스킬의 읽기 영수증과 본문이 모두 맞아야 읽기로 기록하며 새 규칙은 학습하지 않습니다. `reads_recorded`는 이번 일일 검토에서 새로 확인한 읽기 수입니다. 답변에 절차가 반영됐는지는 별도로 확인하세요.
 
 <details>
 <summary>예시 파일로 규칙 등록을 확인하는 방법</summary>
@@ -247,7 +251,7 @@ skill-learning rollback --project . --profile standalone --skill summary-source
 <details>
 <summary>여러 프로젝트를 매일 확인하기</summary>
 
-Windows에서는 미리보기를 확인하고 로그인한 계정에 공통 작업을 한 번 등록합니다. 예시는 현지 시각 오전 5시입니다. 다른 운영체제에서는 OS 스케줄러에 `skill-learning daily-review`를 등록하세요.
+처음에 건너뛰었다면 `skill-learning daily-install --at 07:30`으로 나중에 등록할 수 있습니다. macOS는 launchd, Windows는 작업 스케줄러, Linux는 사용자 systemd 타이머를 사용합니다. 기존 예약을 변경하거나 제거할 때는 OS에서 등록된 작업을 확인하세요. 아래는 Windows에서 계정을 지정하는 예입니다.
 
 ```powershell
 skill-learning daily-review --dry-run

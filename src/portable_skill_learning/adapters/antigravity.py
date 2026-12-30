@@ -11,7 +11,7 @@ from subprocess import list2cmdline
 from ..reflection import DRAFT_PREFIX, ReflectionBook, annotate, launch_settlement
 from ..store import Event, atomic_write, digest, json_text
 from ..trials import TrialBook
-from .codex import A2A, MAX_LINE, MAX_PROMPT, NativeTurn
+from .codex import A2A, MAX_LINE, MAX_PROMPT, SHELL_NOTICE, NativeTurn
 
 HOOK_GROUP = "portable-skill-learning-probe"
 SURFACES = ("standalone", "standalone-app")
@@ -66,7 +66,7 @@ def _input(row):
     body = row.get("content")
     match = REQUEST.match(body) if isinstance(body, str) else None
     text = match[1] if match else None
-    if text and len(text) <= MAX_PROMPT and not A2A.search(text):
+    if text and len(text) <= MAX_PROMPT and not A2A.search(text) and not SHELL_NOTICE.match(text):
         return text
     return None
 

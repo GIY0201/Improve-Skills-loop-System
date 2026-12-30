@@ -8,7 +8,7 @@ from pathlib import Path
 from shlex import quote
 
 from ..store import Event, atomic_write, configured_path, digest, identifier, normalized
-from .codex import A2A, EVALUATION, MAX_LINE, MAX_PROMPT, NativeTurn
+from .codex import A2A, EVALUATION, MAX_LINE, MAX_PROMPT, SHELL_NOTICE, NativeTurn
 
 EVENTS = {"UserPromptSubmit": "input", "Stop": "stop",
           "SubagentStop": "child", "StopFailure": "child", "PostToolUse": "tool"}
@@ -76,6 +76,19 @@ def _plain(content):
     return None
 
 
+def _prompt_row(row, current_id):
+    """Native tool results can repeat the prompt ID and source on long turns."""
+    if row.get("type") != "user" or not row.get("promptId") or row.get("isMeta"):
+        return False
+    content = row.get("message", {}).get("content")
+    if isinstance(content, list) and content and all(
+            isinstance(block, dict) and block.get("type") == "tool_result" for block in content):
+        # A different prompt ID must still end the current turn. In particular,
+        # never join a call from one prompt to the result of another.
+        return current_id is not None and row["promptId"] != current_id
+    return bool(row.get("promptSource")) or _plain(content) is not None
+
+
 def _clock(row):
     try:
         time = datetime.fromisoformat(row["timestamp"])
@@ -132,9 +145,7 @@ def read_turn(path, sessions_root, session, turn, surface, prompt_hash, stop_has
         for row in _rows(transcript):
             if row.get("sessionId") != session or row.get("isSidechain") is True:
                 continue
-            content = row.get("message", {}).get("content")
-            if (row.get("type") == "user" and row.get("promptId") and not row.get("isMeta")
-                    and (row.get("promptSource") or _plain(content) is not None)):
+            if _prompt_row(row, turn if turn_rows else None):
                 if row["promptId"] == turn:
                     if turn_rows:
                         return NativeTurn("observed", "Claude prompt identity is repeated")
@@ -149,7 +160,7 @@ def read_turn(path, sessions_root, session, turn, surface, prompt_hash, stop_has
         source = turn_rows[0]
         text = _plain(source["message"]["content"])
         if (source.get("isMeta") or source.get("promptSource") not in ("sdk", "repl", "user")
-                or text is None or A2A.search(text)):
+                or text is None or SHELL_NOTICE.match(text) or A2A.search(text)):
             return NativeTurn("excluded", "Claude input is injected or has unverified origin")
         if not identifier(source.get("uuid")) or digest(text.encode()) != prompt_hash:
             return NativeTurn("observed", "Claude user input does not match the hook")
@@ -160,7 +171,8 @@ def read_turn(path, sessions_root, session, turn, surface, prompt_hash, stop_has
         if (message.get("stop_reason") != "end_turn" or answer is None
                 or digest(answer.strip().encode()) not in stop_hashes):
             return NativeTurn("observed", "Claude final transcript and parent Stop do not match yet")
-        summaries = [row for row in turn_rows[turn_rows.index(final) + 1:]
+        final_index = turn_rows.index(final)
+        summaries = [row for row in turn_rows[final_index + 1:]
                      if row.get("type") == "system" and row.get("subtype") == "stop_hook_summary"]
         if not summaries or summaries[-1].get("preventedContinuation") is not False:
             return NativeTurn("observed", "Claude Stop has not settled or another hook continued the turn")
@@ -171,7 +183,7 @@ def read_turn(path, sessions_root, session, turn, surface, prompt_hash, stop_has
         model = message.get("model")
         proof = f"Claude native Stop and attributed user input; model {model}" if identifier(model) else (
             "Claude native Stop and attributed user input; model unverified")
-        return NativeTurn("confirmed", proof, cwd, source["uuid"], text, tuple(_native_reads(turn_rows)),
+        return NativeTurn("confirmed", proof, cwd, source["uuid"], text, tuple(_native_reads(turn_rows[:final_index])),
                           (cwd,), _clock(source), _clock(final))
     except (OSError, TypeError, ValueError, KeyError, AttributeError):
         return NativeTurn("observed", "Claude transcript is delayed, missing or invalid")

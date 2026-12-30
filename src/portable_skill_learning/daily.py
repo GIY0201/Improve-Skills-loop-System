@@ -13,6 +13,7 @@ from .adapters.codex import EVALUATION
 from .replay import ReplayBook, _manifest, _review_lock, run_review
 from .store import atomic_write, digest, identifier, normalized
 from .trials import IN_TRIAL
+from .worker import reconcile_usage
 
 REVIEWERS = ("codex", "claude")
 
@@ -154,8 +155,9 @@ def _report(store, preferred, mappings, dry_run):
                                           "reason": "no-installed-connector"})
                 continue
             queue = mappings.get(project, (store.directory / "daily-reviews" / project / "review-queue").resolve())
-            report["projects"].append(_project_result(store, book, project, root, tools, queue,
-                                                       preferred, available, dry_run))
+            reads = 0 if dry_run else reconcile_usage(store, project)
+            result = _project_result(store, book, project, root, tools, queue, preferred, available, dry_run)
+            report["projects"].append(result | {"reads_recorded": reads})
         except (OSError, ValueError, KeyError, sqlite3.Error) as error:
             report["projects"].append({"project": project, "root": str(root), "state": "error",
                                        "error": str(error)})

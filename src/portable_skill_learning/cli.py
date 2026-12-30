@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -12,7 +13,7 @@ from . import daily, guidance, install, onboarding, optimizer
 from .adapters import antigravity, claude, codex
 from .reflection import TICKET, ReflectionBook, annotate, launch_settlement
 from .replay import ReplayBook, run_review
-from .schedule import schedule_daily, schedule_review
+from .schedule import daily_time, schedule_daily, schedule_review, setup_daily
 from .store import Store, identifier
 from .trials import TrialBook
 from .worker import process, settle_reflections
@@ -93,6 +94,8 @@ def _hook(store, adapter, *, codex_user=False):
         event = adapter.from_hook(payload, binding["surface"], binding["profile"], os.environ)
         if event is None:
             return {}
+        if event.kind == "input" and isinstance(payload.get("prompt"), str) and codex.SHELL_NOTICE.match(payload["prompt"]):
+            return {}
         event = annotate(event, payload.get("prompt" if event.kind == "input" else "tool_use_id"))
         result = store.ingest(event, same_project=project, codex_user=codex_user,
                               deduplicate=adapter is codex)
@@ -162,6 +165,11 @@ def _parser():
     setup.add_argument("--codex-scope", choices=("user", "project"), default="user",
                        help="Reuse Codex user hooks, or install the project-local compatibility hooks")
     setup.add_argument("--dry-run", action="store_true", help="Show the planned connections without writing")
+    review_time = setup.add_mutually_exclusive_group()
+    review_time.add_argument("--daily-at", type=daily_time, metavar="HH:MM",
+                             help="Opt into daily reviews of all connected projects at this local time. Model fees may apply.")
+    review_time.add_argument("--skip-daily", action="store_true",
+                             help="Skip shared daily scheduling and do not ask again")
     cleanup = commands.add_parser("codex-user-uninstall", help="Remove unused skill-learning user hooks")
     cleanup.add_argument("--target", choices=("codex", "traycer"), action="append", default=[])
     startup = commands.add_parser("onboarding-install", help="Ask about skill learning in unconnected folders")
@@ -189,7 +197,7 @@ def _parser():
     mode.add_argument("--disable", action="store_true", help="Stop automatic optimization for this project")
     for name, description in (
         ("daily-review", "Check or run prepared reviews across connected projects"),
-        ("daily-install", "Register a shared daily Windows evaluation task"),
+        ("daily-install", "Register a shared daily evaluation task for this user"),
     ):
         action = commands.add_parser(name, help=description)
         action.add_argument("--profile", default="traycer-ambient", help="Prefer this profile when a pack omits it")
@@ -198,8 +206,8 @@ def _parser():
         if name == "daily-review":
             action.add_argument("--dry-run", action="store_true", help="Report readiness without running models")
         else:
-            action.add_argument("--account", required=True, help="Interactive Windows account for the task")
-            action.add_argument("--at", default="05:00", help="Local time in HH:MM format")
+            action.add_argument("--account", help="Interactive Windows account (default: current user)")
+            action.add_argument("--at", type=daily_time, default="05:00", help="Local time in HH:MM format")
     teardown = commands.add_parser("teardown", help="Remove hooks installed by setup and retain local evidence")
     teardown.add_argument("--project", type=Path, default=Path.cwd())
     register = commands.add_parser("register")
@@ -303,6 +311,10 @@ def _dispatch(args, store):
         return _learn(args, store)
     if args.command == "setup":
         result = install.setup(store, args.project, args.target, dry_run=args.dry_run, codex_scope=args.codex_scope)
+        try:
+            result["daily_review"] = setup_daily(store, at=args.daily_at, skip=args.skip_daily, dry_run=args.dry_run)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+            result["daily_review"] = {"state": "error", "error": str(error)}
         return result | guidance.after_setup(store, result)
     if args.command == "teardown":
         return install.teardown(store, args.project)
@@ -394,7 +406,7 @@ def main():
     args = parser.parse_args()
     try:
         result = _dispatch(args, Store(args.state))
-    except (OSError, ValueError, sqlite3.Error) as error:
+    except (OSError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as error:
         parser.exit(1, f"{error}\n")
     if sys.stdout is not None:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -405,6 +417,8 @@ def main():
     if text and sys.stderr is not None:
         sys.stderr.reconfigure(errors="replace")
         print(text, file=sys.stderr)
+    if args.command == "setup" and result["daily_review"]["state"] == "error":
+        parser.exit(1, f"Project connected. Check the daily schedule: {result['daily_review']['error']}\n")
 
 
 if __name__ == "__main__":

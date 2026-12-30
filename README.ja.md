@@ -19,6 +19,8 @@ skill-learning setup
 
 `setup` は検出したツールの会話ログの場所を登録し、既存の設定とフックを残して学習用フックを追加します。変更内容を先に見るには、2行目を `skill-learning setup --dry-run` に置き換えます。別のプロジェクトでは `setup` だけを繰り返します。
 
+初回の対話型 `setup` で、接続した全プロジェクト共通の毎日のレビュー時刻を尋ねます。現地時刻を `07:30` のように入力すると登録され、モデル利用料が発生する場合があります。Enter でスキップすると次回からは尋ねません。既存の予約は維持します。スクリプトでは `--daily-at 07:30` または `--skip-daily` を指定します。時刻を指定しない非対話実行や `--dry-run` では登録しません。
+
 1. **フックを確認します。** Codex では、使うプロファイルごとに `/hooks` で新しいフックを確認して承認します。Antigravity がワークスペースの信頼を求めたら内容を確認します。Claude Code では個別の承認は不要です。
 2. **新しいチャットを開きます。** フックはセッション開始時に読み込まれるため、設定前から開いているチャットには反映されません。
 3. **接続を確認します。** 以下のコマンドで残りの設定を確認し、最初の作業後に有効な版と読み取り記録を確認できます。
@@ -55,6 +57,8 @@ uv tool install improve-skills-loop-system && "$(uv tool dir --bin)/skill-learni
 4. **再利用。** 依頼が登録済みのフレーズと一致すると、フックが該当する版を読むよう促します。`status` の `active` で有効な版、`usage` で読み取り記録を確認できます。
 
 `skill-learning work --project .` は保留中の案を再確認し、別の版を試しているプロファイルを表示します。
+
+`work` と通常の `daily-review` で長い会話の読み取り漏れを再確認します。シェル通知を含む Codex ターンは、発行済みの読み取り証跡と本文が一致した場合のみ読み取りを記録し、規則は学習しません。`reads_recorded` はその日に新たに記録した件数です。回答への適用は別途確認してください。
 
 <details>
 <summary>ファイルで確認できる修正例を試す</summary>
@@ -242,7 +246,7 @@ skill-learning rollback --project . --profile standalone --skill summary-source
 <details>
 <summary>接続した全プロジェクトを毎日確認する</summary>
 
-Windows ではプレビューを確認し、ログイン中のアカウントに共通タスクを一度登録します。例では現地時間の午前5時に実行します。他の OS では `skill-learning daily-review` を OS のスケジューラーに登録します。
+初回にスキップした場合は `skill-learning daily-install --at 07:30` で後から登録できます。macOS は launchd、Windows はタスクスケジューラ、Linux は systemd のユーザータイマーを使います。既存の予約は OS 側で管理します。次は Windows のアカウント指定例です。
 
 ```powershell
 skill-learning daily-review --dry-run

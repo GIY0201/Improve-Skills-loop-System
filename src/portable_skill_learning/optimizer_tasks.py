@@ -32,9 +32,11 @@ JUDGE = JSON_ONLY + (
     "Use only the source material and the ordered rubric questions. A boolean true means the answer "
     "fully satisfies that question. Preserve facts: preserved is false for distortion, fabrication or "
     "loss of required source information. Do not favor the order or verbosity of an answer. "
-    'Return {"case-1":{"A":{"scores":[true,false],"preserved":true},'
-    '"B":{"scores":[false,true],"preserved":true}}, ...} with exactly the four given IDs '
-    "and exactly one boolean per question on each side."
+    "Use exactly the four case IDs as top-level keys. Each case has exactly two keys, A and B. "
+    "Each side has exactly two keys: scores (an array) and preserved (a separate boolean). "
+    "For each case, return one JSON boolean per question in order on BOTH sides. "
+    "Lengths can differ across cases. Check each array length against that case's questions "
+    "and score_counts if supplied. Never include preserved in the array or use numbers or strings."
 )
 IMPROVE = JSON_ONLY + (
     "Improve the given reusable procedure using only the supplied development results. Make the "
@@ -130,6 +132,24 @@ def blind(pack, completed, seed, reading):
     return tasks, order
 
 
+def judge_schema(pack):
+    """Constrain only the shape of the blinded reply, never its marks or answer order."""
+    def closed(properties):
+        return {"type": "object", "properties": properties, "required": list(properties),
+                "additionalProperties": False}
+
+    cases = {}
+    for case in pack:
+        count = len(case["questions"])
+        mark = closed({
+            "scores": {"type": "array", "items": {"type": "boolean"},
+                       "minItems": count, "maxItems": count},
+            "preserved": {"type": "boolean"},
+        })
+        cases[case["id"]] = closed({"A": mark, "B": mark})
+    return closed(cases)
+
+
 def scores(doc, pack, order):
     if set(doc) != set(order):
         raise ValueError("Grader returned incomplete or unknown cases")
@@ -138,15 +158,25 @@ def scores(doc, pack, order):
         key = case["id"]
         pair = doc[key]
         if not isinstance(pair, dict) or set(pair) != {"A", "B"}:
-            raise ValueError("Grader must score both blinded sides")
+            raise ValueError(f"Grader {key} expected exactly A and B")
         result[key] = {}
         for label, side in order[key].items():
             marked = pair[label]
-            if (not isinstance(marked, dict) or set(marked) != {"scores", "preserved"}
-                    or type(marked["preserved"]) is not bool or not isinstance(marked["scores"], list)
-                    or len(marked["scores"]) != len(case["questions"])
-                    or any(type(value) is not bool for value in marked["scores"])):
-                raise ValueError("Grader must give exactly one boolean per question and preservation flag")
+            # Log only known case/side names and counts, never model-supplied values.
+            field = f"Grader {key}.{label}"
+            if not isinstance(marked, dict) or set(marked) != {"scores", "preserved"}:
+                raise ValueError(f"{field} expected exactly scores and preserved")
+            if type(marked["preserved"]) is not bool:
+                raise ValueError(f"{field}.preserved expected a boolean")
+            values = marked["scores"]
+            count = len(case["questions"])
+            if not isinstance(values, list):
+                raise ValueError(f"{field}.scores expected an array")
+            if len(values) != count:
+                raise ValueError(f"{field}.scores expected {count} booleans, got {len(values)}")
+            for i, value in enumerate(values):
+                if type(value) is not bool:
+                    raise ValueError(f"{field}.scores[{i}] expected a boolean")
             result[key][side] = marked
     return result
 
